@@ -142,9 +142,10 @@ export const AuthProvider = ({ children }) => {
         semesterRecords: (s.aiml_semester_records || []).map((r) => ({
           term: `Semester ${r.semester_number}`,
           semesterNumber: r.semester_number,
+          semNumber: r.semester_number,
           cgpa: r.cumulative_cgpa,
           status: 'Updated',
-          submittedAt: r.submitted_at
+          submittedAt: r.submitted_at || r.updated_at
         }))
       }));
       setStudents(mapped);
@@ -315,7 +316,15 @@ export const AuthProvider = ({ children }) => {
           backlogCount: serverProfile.backlogCount ?? serverProfile.backlog_count ?? profileData.backlogCount ?? prev?.backlogCount,
           onboardingStatus: 'Profile Completed',
           studentStatus: 'Active',
-          mustChangePassword: false
+          mustChangePassword: false,
+          semesterRecords: (serverProfile.semester_records || serverProfile.semesterRecords || profileData.semesterRecords || []).map((r) => ({
+            term: `Semester ${r.semester_number ?? r.semesterNumber ?? r.semNumber}`,
+            semNumber: r.semester_number ?? r.semesterNumber ?? r.semNumber,
+            semesterNumber: r.semester_number ?? r.semesterNumber ?? r.semNumber,
+            cgpa: r.cumulative_cgpa ?? r.cgpa,
+            status: (r.cumulative_cgpa ?? r.cgpa) !== null && (r.cumulative_cgpa ?? r.cgpa) !== undefined && (r.cumulative_cgpa ?? r.cgpa) !== '' ? 'Updated' : 'Pending Entry',
+            submittedAt: r.submitted_at || r.updated_at
+          }))
         };
       });
       return { success: true, data: res.data };

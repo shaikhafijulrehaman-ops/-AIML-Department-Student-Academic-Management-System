@@ -154,12 +154,19 @@ router.post('/student-login', async (req, res, next) => {
     }
 
     let signedPhotoUrl = null;
-    if (profile.profile_photo_path) {
+    if (profile.profile_photo_path && supabaseAdmin.storage?.from) {
       const { data: sData } = await supabaseAdmin.storage
         .from('aiml-student-photos')
         .createSignedUrl(profile.profile_photo_path, 86400);
       signedPhotoUrl = sData?.signedUrl || null;
     }
+
+    // Fetch student's validated semester records from aiml_semester_records
+    const { data: semRecords } = await supabaseAdmin
+      .from('aiml_semester_records')
+      .select('id, semester_number, cumulative_cgpa, created_at, updated_at')
+      .eq('student_profile_id', profile.id)
+      .order('semester_number', { ascending: true });
 
     return res.json({
       success: true,
@@ -189,12 +196,20 @@ router.post('/student-login', async (req, res, next) => {
         qualificationType: profile.qualification_type,
         sscPercentage: profile.ssc_percentage,
         intermediatePercentage: profile.intermediate_percentage,
+        hasBacklogs: profile.has_backlogs,
+        has_backlogs: profile.has_backlogs,
+        backlogCount: profile.backlog_count,
+        backlog_count: profile.backlog_count,
+        admissionYear: profile.admission_year,
+        admission_year: profile.admission_year,
         profilePhotoPath: profile.profile_photo_path,
         profilePhotoUrl: signedPhotoUrl,
         profile_photo_url: signedPhotoUrl,
         mustChangePassword: profile.must_change_password !== false,
         isProfileCompleted: Boolean(profile.is_profile_completed),
-        isActive: profile.is_active
+        isActive: profile.is_active,
+        semester_records: semRecords || [],
+        semesterRecords: semRecords || []
       }
     });
   } catch (err) {
@@ -239,11 +254,22 @@ router.get('/me', requireAuth, async (req, res, next) => {
       .single();
 
     let signedPhotoUrl = null;
-    if (profile?.profile_photo_path) {
-      const { data: sData } = await supabaseAdmin.storage
-        .from('aiml-student-photos')
-        .createSignedUrl(profile.profile_photo_path, 86400);
-      signedPhotoUrl = sData?.signedUrl || null;
+    let semRecords = [];
+    if (profile) {
+      if (profile.profile_photo_path && supabaseAdmin.storage?.from) {
+        const { data: sData } = await supabaseAdmin.storage
+          .from('aiml-student-photos')
+          .createSignedUrl(profile.profile_photo_path, 86400);
+        signedPhotoUrl = sData?.signedUrl || null;
+      }
+
+      // Fetch student's validated semester records from aiml_semester_records
+      const { data: sRecords } = await supabaseAdmin
+        .from('aiml_semester_records')
+        .select('id, semester_number, cumulative_cgpa, created_at, updated_at')
+        .eq('student_profile_id', profile.id)
+        .order('semester_number', { ascending: true });
+      semRecords = sRecords || [];
     }
 
     return res.json({
@@ -259,8 +285,12 @@ router.get('/me', requireAuth, async (req, res, next) => {
       isProfileCompleted: Boolean(profile?.is_profile_completed),
       profile: profile ? {
         ...profile,
+        hasBacklogs: profile.has_backlogs,
+        backlogCount: profile.backlog_count,
         profile_photo_url: signedPhotoUrl,
-        profilePhotoUrl: signedPhotoUrl
+        profilePhotoUrl: signedPhotoUrl,
+        semester_records: semRecords,
+        semesterRecords: semRecords
       } : null
     });
   } catch (err) {

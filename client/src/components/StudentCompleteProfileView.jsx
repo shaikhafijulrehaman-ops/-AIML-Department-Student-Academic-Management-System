@@ -293,7 +293,9 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
       return {
         term: sem.term,
         semNumber: sem.semNumber,
+        semesterNumber: sem.semNumber,
         cgpa: hasCgpa ? parseFloat(parseFloat(rawCgpa).toFixed(2)) : null,
+        cumulativeCgpa: hasCgpa ? parseFloat(parseFloat(rawCgpa).toFixed(2)) : null,
         status: hasCgpa ? 'Updated' : 'Pending'
       };
     });

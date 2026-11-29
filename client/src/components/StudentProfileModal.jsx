@@ -360,15 +360,15 @@ export default function StudentProfileModal({
                       Backlog Academic Status
                     </span>
                     <div className="mt-1">
-                      {student.hasBacklogs === false ? (
+                      {(student.hasBacklogs === false || student.has_backlogs === false) ? (
                         <span className="inline-flex items-center gap-1.5 text-emerald-800 font-extrabold text-sm">
                           <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                           <span>No Backlogs (Clean Record)</span>
                         </span>
-                      ) : student.hasBacklogs === true ? (
+                      ) : (student.hasBacklogs === true || student.has_backlogs === true) ? (
                         <span className="inline-flex items-center gap-1.5 text-rose-800 font-extrabold text-sm">
                           <AlertCircle className="w-4 h-4 text-rose-600" />
-                          <span>{student.backlogCount || 1} Active Backlog{(student.backlogCount || 1) > 1 ? 's' : ''}</span>
+                          <span>{(student.backlogCount ?? student.backlog_count) || 1} Backlog{((student.backlogCount ?? student.backlog_count) || 1) > 1 ? 's' : ''}</span>
                         </span>
                       ) : (
                         <span className="text-slate-400 italic text-xs">Not Provided</span>
@@ -378,7 +378,7 @@ export default function StudentProfileModal({
                   <div className="text-right">
                     <span className="text-[10px] text-slate-400 block uppercase font-bold">Total Count</span>
                     <span className="text-sm font-mono font-extrabold text-slate-800">
-                      {student.hasBacklogs === true ? `${student.backlogCount || 1}` : student.hasBacklogs === false ? '0' : '—'}
+                      {(student.hasBacklogs === true || student.has_backlogs === true) ? `${(student.backlogCount ?? student.backlog_count) || 1}` : (student.hasBacklogs === false || student.has_backlogs === false) ? '0' : '—'}
                     </span>
                   </div>
                 </div>

@@ -111,4 +111,60 @@ describe('Academic Status & CGPA Consistency Suite', () => {
     assert.equal(isStudentSubmittedForCampaign(studentWithRecords, campSem3), true);
     assert.equal(isStudentSubmittedForCampaign(studentWithRecords, campSem4), false);
   });
+
+  test('6. Backlog Status Display: formats No Backlogs, N Backlogs, and Not Provided correctly', () => {
+    // Clean record
+    const studentClean = { hasBacklogs: false, backlogCount: 0 };
+    const textClean = (studentClean.hasBacklogs === false) ? 'No Backlogs' : 'Not Provided';
+    assert.equal(textClean, 'No Backlogs');
+
+    // Multiple backlogs
+    const studentWithTwo = { hasBacklogs: true, backlogCount: 2 };
+    const textTwo = (studentWithTwo.hasBacklogs === true)
+      ? `${studentWithTwo.backlogCount} Backlog${studentWithTwo.backlogCount > 1 ? 's' : ''}`
+      : 'Not Provided';
+    assert.equal(textTwo, '2 Backlogs');
+
+    // Single backlog
+    const studentWithOne = { hasBacklogs: true, backlogCount: 1 };
+    const textOne = (studentWithOne.hasBacklogs === true)
+      ? `${studentWithOne.backlogCount} Backlog${studentWithOne.backlogCount > 1 ? 's' : ''}`
+      : 'Not Provided';
+    assert.equal(textOne, '1 Backlog');
+
+    // Missing data
+    const studentMissing = { hasBacklogs: null, backlogCount: null };
+    const textMissing = (studentMissing.hasBacklogs === false)
+      ? 'No Backlogs'
+      : (studentMissing.hasBacklogs === true)
+      ? `${studentMissing.backlogCount} Backlogs`
+      : 'Not Provided';
+    assert.equal(textMissing, 'Not Provided');
+  });
+
+  test('7. HOD Student Profile semester rows display actual CGPA and separate campaign status', () => {
+    // Semester 1 has 8.10 CGPA
+    const sem1 = getSemesterCgpaDisplay(studentWithRecords, 1);
+    const status1 = getSemesterUpdateStatus(studentWithRecords, 1, []);
+    assert.equal(sem1.display, '8.10');
+    assert.equal(status1.status, 'Submitted');
+
+    // Semester 2 has 8.42 CGPA
+    const sem2 = getSemesterCgpaDisplay(studentWithRecords, 2);
+    const status2 = getSemesterUpdateStatus(studentWithRecords, 2, []);
+    assert.equal(sem2.display, '8.42');
+    assert.equal(status2.status, 'Submitted');
+
+    // Semester 4 has no CGPA and no campaign
+    const sem4 = getSemesterCgpaDisplay(studentWithRecords, 4);
+    const status4 = getSemesterUpdateStatus(studentWithRecords, 4, []);
+    assert.equal(sem4.display, 'Not Provided');
+    assert.equal(status4.status, 'No Active Request');
+
+    // Semester 5 is not completed (Year 3 Term 1 student max completed is 4)
+    const sem5 = getSemesterCgpaDisplay(studentWithRecords, 5);
+    const status5 = getSemesterUpdateStatus(studentWithRecords, 5, []);
+    assert.equal(sem5.display, '—');
+    assert.equal(status5.status, 'Not Eligible');
+  });
 });

@@ -71,6 +71,8 @@ function initializeMockData() {
       intermediate_percentage: 80.0,
       profile_photo_path: null,
       is_active: true,
+      has_backlogs: false,
+      backlog_count: 0,
       must_change_password: false,
       is_profile_completed: false,
       created_at: new Date().toISOString(),
@@ -103,6 +105,8 @@ function initializeMockData() {
       intermediate_percentage: 85.0,
       profile_photo_path: `${USER_ID_COMPLETED}/avatar.png`,
       is_active: true,
+      has_backlogs: false,
+      backlog_count: 0,
       must_change_password: false,
       is_profile_completed: true,
       created_at: new Date().toISOString(),
@@ -123,6 +127,8 @@ function initializeMockData() {
       intermediate_percentage: 89.0,
       profile_photo_path: null,
       is_active: true,
+      has_backlogs: false,
+      backlog_count: 0,
       must_change_password: false, // Initial password changed
       is_profile_completed: false,
       created_at: new Date().toISOString(),
@@ -163,9 +169,11 @@ function createMockSupabaseAdmin() {
         if (!email || !password || password === 'invalid-password') {
           return { data: { user: null, session: null }, error: { message: 'Invalid login credentials' } };
         }
+        const matchedProfile = Object.values(mockProfiles).find(p => p.register_number && email.toLowerCase().includes(p.register_number.toLowerCase())) || mockProfiles[PROFILE_ID_A];
+        const matchedUserId = matchedProfile ? matchedProfile.user_id : USER_ID_A;
         return {
           data: {
-            user: { id: USER_ID_A, email },
+            user: { id: matchedUserId, email },
             session: {
               access_token: 'fresh-token-' + Date.now(),
               refresh_token: 'fresh-refresh-' + Date.now(),
@@ -918,6 +926,75 @@ describe('Student Authentication & Profile Hardening Suite', () => {
       const data = await res.json();
       assert.equal(data.success, false);
       assert.match(data.error, /Invalid file content|No image/);
+    });
+
+    test('POST /api/auth/student-login returns has_backlogs, backlog_count, and semester_records', async () => {
+      const res = await fetch(`${baseUrl}/api/auth/student-login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          registerNumber: '21B91A5404',
+          password: 'CompletedPass123!'
+        })
+      });
+
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.success, true);
+      assert.notEqual(data.profile.has_backlogs, undefined);
+      assert.notEqual(data.profile.backlog_count, undefined);
+      assert.ok(Array.isArray(data.profile.semester_records));
+    });
+
+    test('GET /api/auth/me returns has_backlogs, backlog_count, and semester_records for authenticated student', async () => {
+      const res = await fetch(`${baseUrl}/api/auth/me`, {
+        method: 'GET',
+        headers: {
+          Authorization: 'Bearer token-completed'
+        }
+      });
+
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.success, true);
+      assert.notEqual(data.profile.has_backlogs, undefined);
+      assert.notEqual(data.profile.backlog_count, undefined);
+      assert.ok(Array.isArray(data.profile.semester_records));
+    });
+
+    test('POST /api/student/complete-profile with semesterRecords persists records', async () => {
+      const validPhoto = `${USER_ID_READY}/profile-photo-sem.png`;
+      const res = await fetch(`${baseUrl}/api/student/complete-profile`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-ready'
+        },
+        body: JSON.stringify({
+          studentProfileId: PROFILE_ID_READY,
+          fullName: 'Ananya Sharma',
+          email: 'ananya.sharma@mictech.ac.in',
+          phoneNumber: '9988776655',
+          location: 'Vijayawada',
+          currentYear: 3,
+          currentTerm: 1,
+          qualificationType: 'intermediate',
+          sscPercentage: 92.0,
+          intermediatePercentage: 90.0,
+          hasBacklogs: false,
+          backlogCount: 0,
+          profilePhotoPath: validPhoto,
+          semesterRecords: [
+            { semNumber: 1, cgpa: 8.5 },
+            { semNumber: 2, cgpa: 8.75 }
+          ]
+        })
+      });
+
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.success, true);
+      assert.ok(Array.isArray(data.data.semester_records));
     });
   });
 });

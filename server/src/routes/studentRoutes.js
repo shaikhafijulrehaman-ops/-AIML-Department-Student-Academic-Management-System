@@ -622,6 +622,53 @@ router.post('/complete-profile', requireAuth, async (req, res, next) => {
       });
     }
 
+    // 10B. Process and persist semesterRecords if provided during onboarding
+    let savedSemesterRecords = [];
+    if (Array.isArray(req.body.semesterRecords)) {
+      const effectiveYear = updatedProfile.current_year ?? profile.current_year;
+      const effectiveTerm = updatedProfile.current_term ?? profile.current_term;
+      const maxCompletedSem = ((effectiveYear - 1) * 2) + effectiveTerm - 1;
+
+      const recordsToUpsert = [];
+      for (const rec of req.body.semesterRecords) {
+        const semNum = parseInt(rec.semesterNumber ?? rec.semNumber ?? (String(rec.term || '').replace(/\D/g, '')), 10);
+        if (!isNaN(semNum) && semNum >= 1 && semNum <= maxCompletedSem) {
+          const rawCgpa = rec.cgpa ?? rec.cumulativeCgpa;
+          if (rawCgpa !== null && rawCgpa !== undefined && rawCgpa !== '') {
+            const cgpaNum = parseFloat(rawCgpa);
+            if (!isNaN(cgpaNum) && cgpaNum >= 0 && cgpaNum <= 10) {
+              recordsToUpsert.push({
+                student_profile_id: studentProfileId,
+                semester_number: semNum,
+                cumulative_cgpa: Math.round(cgpaNum * 100) / 100,
+                updated_at: new Date().toISOString()
+              });
+            }
+          }
+        }
+      }
+
+      if (recordsToUpsert.length > 0) {
+        const { error: upsertError } = await supabaseAdmin
+          .from('aiml_semester_records')
+          .upsert(recordsToUpsert, { onConflict: 'student_profile_id, semester_number' });
+
+        if (upsertError) {
+          console.error('[StudentService] Failed to upsert onboarding semester records:', upsertError.message);
+        } else {
+          const savedSemNums = recordsToUpsert.map((r) => r.semester_number);
+          await syncMatchingCampaigns(studentProfileId, savedSemNums, effectiveYear, effectiveTerm);
+        }
+      }
+
+      const { data: refreshedSemRecords } = await supabaseAdmin
+        .from('aiml_semester_records')
+        .select('id, semester_number, cumulative_cgpa, created_at, updated_at')
+        .eq('student_profile_id', studentProfileId)
+        .order('semester_number', { ascending: true });
+      savedSemesterRecords = refreshedSemRecords || [];
+    }
+
     // 11. Return only sanitized, necessary profile information
     const sanitizedData = {
       id: updatedProfile.id,
@@ -642,7 +689,9 @@ router.post('/complete-profile', requireAuth, async (req, res, next) => {
       profilePhotoPath: updatedProfile.profile_photo_path,
       isProfileCompleted: true,
       mustChangePassword: false,
-      updatedAt: updatedProfile.updated_at
+      updatedAt: updatedProfile.updated_at,
+      semester_records: savedSemesterRecords,
+      semesterRecords: savedSemesterRecords
     };
 
     return res.json({

@@ -836,10 +836,14 @@ export default function StudentDashboardPage() {
               <div className="bg-white rounded-2xl p-4 border border-[#D4CAB4] shadow-sm">
                 <span className="text-slate-500 font-bold block">Backlogs</span>
                 <div className="text-base font-extrabold mt-1">
-                  {activeStudent.hasBacklogs === false ? (
+                  {(activeStudent.hasBacklogs === false || activeStudent.has_backlogs === false) ? (
                     <span className="text-emerald-700 font-bold">No Backlogs</span>
-                  ) : activeStudent.hasBacklogs === true ? (
-                    <span className="text-rose-700 font-bold">{activeStudent.backlogCount || 1} Active</span>
+                  ) : (activeStudent.hasBacklogs === true || activeStudent.has_backlogs === true) ? (
+                    <span className="text-rose-700 font-bold">
+                      {(activeStudent.backlogCount ?? activeStudent.backlog_count) > 0
+                        ? `${activeStudent.backlogCount ?? activeStudent.backlog_count} Backlog${(activeStudent.backlogCount ?? activeStudent.backlog_count) > 1 ? 's' : ''}`
+                        : '1 Backlog'}
+                    </span>
                   ) : (
                     <span className="text-slate-500 font-medium">Not Provided</span>
                   )}
