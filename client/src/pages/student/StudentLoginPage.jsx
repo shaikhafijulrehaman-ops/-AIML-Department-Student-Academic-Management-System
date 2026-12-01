@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { GraduationCap, Eye, EyeOff, Lock, User, ArrowRight, AlertCircle, Info } from 'lucide-react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { GraduationCap, Eye, EyeOff, Lock, User, ArrowRight, AlertCircle } from 'lucide-react';
 import BRANDING from '../../config/branding';
 import CollegeLogo from '../../components/CollegeLogo';
 import CollegeBrandHeader from '../../components/CollegeBrandHeader';
@@ -11,17 +11,25 @@ import { THEMES } from '../../config/theme';
 
 export default function StudentLoginPage() {
   const navigate = useNavigate();
-  const { loginAsStudent } = useAuth();
+  const location = useLocation();
+  const { loginAsStudent, isStudentAuthenticated, loading } = useAuth();
   const { setTheme } = useTheme();
 
   useEffect(() => {
     setTheme(THEMES.STUDENT);
   }, [setTheme]);
 
+  // Redirect already-authenticated students straight to their dashboard
+  useEffect(() => {
+    if (!loading && isStudentAuthenticated) {
+      navigate('/student/dashboard', { replace: true });
+    }
+  }, [loading, isStudentAuthenticated, navigate]);
+
   const [registerNumber, setRegisterNumber] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(() => location.state?.authError || '');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSubmit = async (e) => {
@@ -34,13 +42,17 @@ export default function StudentLoginPage() {
     }
 
     setIsSubmitting(true);
-    const res = await loginAsStudent(registerNumber.trim(), password.trim());
-    setIsSubmitting(false);
-
-    if (res.success) {
-      navigate('/student/dashboard');
-    } else {
-      setError(res.error || 'Invalid credentials.');
+    try {
+      const res = await loginAsStudent(registerNumber.trim(), password.trim());
+      if (res.success) {
+        navigate('/student/dashboard', { replace: true });
+      } else {
+        setError(res.error || 'Unable to complete login. Please try again.');
+      }
+    } catch (err) {
+      setError('Unable to reach the authentication server. Please check your connection and try again.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -59,7 +71,7 @@ export default function StudentLoginPage() {
 
       {/* Main Login Card */}
       <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
-        <div className="w-full max-w-md bg-white rounded-3xl shadow-xl border border-[#D4CAB4] p-6 sm:p-8 space-y-6">
+        <div className="w-full max-w-md bg-white rounded-3xl shadow-xl border border-[#D4CAB4] p-6 sm:p-8 space-y-5">
           {/* Institutional Branding Lockup */}
           <div className="text-center space-y-2.5">
             <div className="flex justify-center">
@@ -78,22 +90,9 @@ export default function StudentLoginPage() {
             </div>
           </div>
 
-          {/* Department Mandate Notice */}
-          <div className="p-3.5 rounded-2xl bg-[#E8E0CF]/60 border border-[#D4CAB4] text-xs text-slate-700 flex items-start gap-2.5">
-            <Info className="w-4 h-4 text-[#5E8881] flex-shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <p className="font-semibold text-slate-900">
-                Use the login credentials provided by the department.
-              </p>
-              <p className="text-[11px] text-slate-600">
-                Student accounts are created by the HOD. Students do not self-register.
-              </p>
-            </div>
-          </div>
-
           {/* Error Message */}
           {error && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+            <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 flex-shrink-0" />
               <span>{error}</span>
             </div>

@@ -962,6 +962,36 @@ describe('Student Authentication & Profile Hardening Suite', () => {
       assert.ok(Array.isArray(data.profile.semester_records));
     });
 
+    test('GET /api/auth/me rejects inactive student account with 403 ACCOUNT_INACTIVE', async () => {
+      mockProfiles[PROFILE_ID_COMPLETED].is_active = false;
+      const res = await fetch(`${baseUrl}/api/auth/me`, {
+        method: 'GET',
+        headers: {
+          Authorization: 'Bearer token-completed'
+        }
+      });
+
+      assert.equal(res.status, 403);
+      const data = await res.json();
+      assert.equal(data.success, false);
+      assert.equal(data.code, 'ACCOUNT_INACTIVE');
+    });
+
+    test('GET /api/auth/me rejects missing student profile with 404 PROFILE_NOT_FOUND', async () => {
+      delete mockProfiles[PROFILE_ID_COMPLETED];
+      const res = await fetch(`${baseUrl}/api/auth/me`, {
+        method: 'GET',
+        headers: {
+          Authorization: 'Bearer token-completed'
+        }
+      });
+
+      assert.equal(res.status, 404);
+      const data = await res.json();
+      assert.equal(data.success, false);
+      assert.equal(data.code, 'PROFILE_NOT_FOUND');
+    });
+
     test('POST /api/student/complete-profile with semesterRecords persists records', async () => {
       const validPhoto = `${USER_ID_READY}/profile-photo-sem.png`;
       const res = await fetch(`${baseUrl}/api/student/complete-profile`, {

@@ -21,16 +21,29 @@ describe('Security Hardening & Penetration Testing Regression Suite', () => {
   });
 
   // 1. CORS POLICY HARDENING
-  test('CORS: Authorized institutional origin is permitted with access control headers', async () => {
-    const res = await fetch(`${baseUrl}/api/health`, {
-      method: 'GET',
-      headers: {
-        'Origin': 'https://aiml-hod.vercel.app'
-      }
-    });
-    assert.equal(res.status, 200);
-    assert.equal(res.headers.get('access-control-allow-origin'), 'https://aiml-hod.vercel.app');
-    assert.equal(res.headers.get('access-control-allow-credentials'), 'true');
+  test('CORS: Authorized production Student & HOD origins pass GET and OPTIONS preflight', async () => {
+    const origins = ['https://aimlstudent.vercel.app', 'https://aimlhodpanel.vercel.app', 'https://aiml-hod.vercel.app'];
+    for (const origin of origins) {
+      const preflight = await fetch(`${baseUrl}/api/auth/student-login`, {
+        method: 'OPTIONS',
+        headers: {
+          'Origin': origin,
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'Content-Type, Authorization'
+        }
+      });
+      assert.ok(preflight.status === 200 || preflight.status === 204, `Preflight failed for ${origin}`);
+      assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+      assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+
+      const res = await fetch(`${baseUrl}/api/health`, {
+        method: 'GET',
+        headers: { 'Origin': origin }
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('access-control-allow-origin'), origin);
+      assert.equal(res.headers.get('access-control-allow-credentials'), 'true');
+    }
   });
 
   test('CORS: Unauthorized arbitrary origin is strictly blocked by CORS policy', async () => {

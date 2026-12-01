@@ -29,6 +29,7 @@ import {
 import BRANDING from '../../config/branding';
 import CollegeLogo from '../../components/CollegeLogo';
 import AppFooter from '../../components/AppFooter';
+import ErrorBoundary from '../../components/ErrorBoundary';
 import { useAuth } from '../../context/AuthContext';
 import { getMaxCompletedSemForTerm, ALL_SEMESTER_TERMS } from '../../data/mockData';
 import { getBatchLabel, getMaxCompletedSemesters } from '../../utils/academicYearMapping';
@@ -51,6 +52,9 @@ export default function StudentDashboardPage() {
     setTheme(THEMES.STUDENT);
   }, [setTheme]);
   const {
+    loading,
+    sessionError,
+    retryAuth,
     activeStudent,
     logout,
     updateStudentProfile,
@@ -472,8 +476,46 @@ export default function StudentDashboardPage() {
     navigate('/student/login');
   };
 
-  // Loading state when activeStudent is resolving
+  // Loading or recoverable error state when activeStudent is resolving
   if (!activeStudent) {
+    if (!loading) {
+      return (
+        <div className="app-shell bg-[#E8E0CF] flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-xl border border-[#D4CAB4] p-6 sm:p-8 text-center space-y-5">
+            <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 mx-auto flex items-center justify-center">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                Unable to Load Student Workspace
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                {sessionError?.message || 'Unable to retrieve your student profile from the server. Please retry or sign in again.'}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => retryAuth?.()}
+                className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#5E8881] hover:bg-[#4A6F68] text-white text-xs font-bold shadow-md transition-all cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Retry</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-all cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 text-[#E8213A]" />
+                <span>Back to Login</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="app-shell bg-[#E8E0CF] flex items-center justify-center p-4">
         <div className="flex flex-col items-center gap-3">
@@ -774,6 +816,7 @@ export default function StudentDashboardPage() {
           </div>
         )}
 
+        <ErrorBoundary compact onReset={() => setActiveTab('dashboard')}>
         {/* ============================================================== */}
         {/* TAB 1: MY DASHBOARD                                            */}
         {/* ============================================================== */}
@@ -1611,6 +1654,7 @@ export default function StudentDashboardPage() {
             </div>
           </div>
         )}
+        </ErrorBoundary>
       </main>
 
       {/* Footer */}

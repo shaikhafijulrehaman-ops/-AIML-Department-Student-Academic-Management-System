@@ -30,6 +30,7 @@ app.use(morgan(ENV.NODE_ENV === 'production' ? 'combined' : 'dev'));
 // CORS configuration: Strictly whitelisted production domains and local development
 const allowedOrigins = [
   ENV.CLIENT_ORIGIN,
+  'https://aimlstudent.vercel.app',
   'https://aimlhodpanel.vercel.app',
   'https://hodpanel.vercel.app',
   'https://aiml-hod.vercel.app',
@@ -39,7 +40,7 @@ const allowedOrigins = [
 ].filter(Boolean);
 
 // Exact regex pattern for authorized project deployments on Vercel
-const AUTHORIZED_VERCEL_REGEX = /^https:\/\/(aimlhodpanel|hodpanel|aiml-hod|aiml-students)(-[a-z0-9-]+)?\.vercel\.app$/;
+const AUTHORIZED_VERCEL_REGEX = /^https:\/\/(aimlstudent|aimlhodpanel|hodpanel|aiml-hod|aiml-students)(-[a-z0-9-]+)?\.vercel\.app$/;
 
 app.use(
   cors({

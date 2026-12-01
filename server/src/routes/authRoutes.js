@@ -249,43 +249,56 @@ router.get('/me', requireAuth, async (req, res, next) => {
     }
 
     // Student profile
-    const { data: profile } = await supabaseAdmin
+    const { data: profile, error: profileErr } = await supabaseAdmin
       .from('aiml_student_profiles')
       .select('*')
       .eq('user_id', req.user.id)
       .single();
 
-    let signedPhotoUrl = null;
-    let semRecords = [];
-    if (profile) {
-      if (profile.profile_photo_path && supabaseAdmin.storage?.from) {
-        const { data: sData } = await supabaseAdmin.storage
-          .from('aiml-student-photos')
-          .createSignedUrl(profile.profile_photo_path, 86400);
-        signedPhotoUrl = sData?.signedUrl || null;
-      }
-
-      // Fetch student's validated semester records from aiml_semester_records
-      const { data: sRecords } = await supabaseAdmin
-        .from('aiml_semester_records')
-        .select('id, semester_number, cumulative_cgpa, created_at, updated_at')
-        .eq('student_profile_id', profile.id)
-        .order('semester_number', { ascending: true });
-      semRecords = sRecords || [];
+    if (profileErr || !profile) {
+      return res.status(404).json({
+        success: false,
+        code: 'PROFILE_NOT_FOUND',
+        error: 'Student profile record not found in department directory.'
+      });
     }
+
+    if (!profile.is_active) {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_INACTIVE',
+        error: 'Student account has been deactivated. Please contact the AIML Department HOD.'
+      });
+    }
+
+    let signedPhotoUrl = null;
+    if (profile.profile_photo_path && supabaseAdmin.storage?.from) {
+      const { data: sData } = await supabaseAdmin.storage
+        .from('aiml-student-photos')
+        .createSignedUrl(profile.profile_photo_path, 86400);
+      signedPhotoUrl = sData?.signedUrl || null;
+    }
+
+    // Fetch student's validated semester records from aiml_semester_records
+    const { data: sRecords } = await supabaseAdmin
+      .from('aiml_semester_records')
+      .select('id, semester_number, cumulative_cgpa, created_at, updated_at')
+      .eq('student_profile_id', profile.id)
+      .order('semester_number', { ascending: true });
+    const semRecords = sRecords || [];
 
     return res.json({
       success: true,
       user: {
         id: req.user.id,
         role: 'student',
-        registerNumber: profile?.register_number,
-        fullName: profile?.full_name,
-        email: profile?.email
+        registerNumber: profile.register_number,
+        fullName: profile.full_name,
+        email: profile.email
       },
-      mustChangePassword: profile ? profile.must_change_password !== false : true,
-      isProfileCompleted: Boolean(profile?.is_profile_completed),
-      profile: profile ? {
+      mustChangePassword: profile.must_change_password !== false,
+      isProfileCompleted: Boolean(profile.is_profile_completed),
+      profile: {
         ...profile,
         hasBacklogs: profile.has_backlogs,
         backlogCount: profile.backlog_count,
@@ -293,7 +306,7 @@ router.get('/me', requireAuth, async (req, res, next) => {
         profilePhotoUrl: signedPhotoUrl,
         semester_records: semRecords,
         semesterRecords: semRecords
-      } : null
+      }
     });
   } catch (err) {
     next(err);

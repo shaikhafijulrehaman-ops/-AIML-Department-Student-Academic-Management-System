@@ -3,9 +3,15 @@ import { createClient } from '@supabase/supabase-js';
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabasePublishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
-if (!supabaseUrl || !supabasePublishableKey) {
+export const isSupabaseConfigured = Boolean(
+  supabaseUrl &&
+  supabasePublishableKey &&
+  !String(supabaseUrl).includes('placeholder.supabase.co')
+);
+
+if (!isSupabaseConfigured && import.meta.env.DEV) {
   console.warn(
-    '[SupabaseClient] Warning: VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY is not defined in client environment.'
+    '[SupabaseClient] VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY is not defined in client environment; using backend REST API exclusively.'
   );
 }
 

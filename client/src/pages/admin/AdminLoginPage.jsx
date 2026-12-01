@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { Shield, Eye, EyeOff, Lock, Mail, ArrowRight, AlertCircle, Building2 } from 'lucide-react';
 import BRANDING from '../../config/branding';
 import CollegeLogo from '../../components/CollegeLogo';
@@ -11,17 +11,24 @@ import { THEMES } from '../../config/theme';
 
 export default function AdminLoginPage() {
   const navigate = useNavigate();
-  const { loginAsAdmin } = useAuth();
+  const location = useLocation();
+  const { loginAsAdmin, isAdminAuthenticated, loading } = useAuth();
   const { setTheme } = useTheme();
 
   useEffect(() => {
     setTheme(THEMES.HOD);
   }, [setTheme]);
 
+  useEffect(() => {
+    if (!loading && isAdminAuthenticated) {
+      navigate('/admin/dashboard', { replace: true });
+    }
+  }, [loading, isAdminAuthenticated, navigate]);
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(() => location.state?.authError || '');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSubmit = async (e) => {

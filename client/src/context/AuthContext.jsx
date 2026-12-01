@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import * as api from '../services/api';
 import { getBatchLabel, getAcademicYearDisplay } from '../utils/academicYearMapping';
 
@@ -31,76 +31,127 @@ export const AuthProvider = ({ children }) => {
   const [updateRequests, setUpdateRequests] = useState([]);
   const [activeStudent, setActiveStudent] = useState(null);
   const [analytics, setAnalytics] = useState(null);
+  const [sessionError, setSessionError] = useState(null);
+  const initPromiseRef = useRef(null);
 
-  // Initialize session from backend token if present
-  useEffect(() => {
-    const initializeAuth = async () => {
-      const token = api.getAuthToken();
-      if (!token) {
-        setLoading(false);
-        return;
-      }
-
-      let res = await api.getCurrentUser();
-      // If token expired, attempt auto-refresh using refresh token
-      if (!res.success && api.getRefreshToken()) {
-        const refreshRes = await api.refreshAuthSession();
-        if (refreshRes.success) {
-          res = await api.getCurrentUser();
-        }
-      }
-
-      if (res.success) {
-        const role = res.user?.role === 'hod' ? 'admin' : 'student';
-        setCurrentRole(role);
-        localStorage.setItem(STORAGE_KEYS.AUTH_ROLE, role);
-
-        const profile = res.profile || res.user?.studentProfile;
-        if (role === 'student' && profile) {
-          const cy = profile.current_year || profile.currentYear;
-          const ct = profile.current_term || profile.currentTerm;
-          setActiveStudent({
-            id: profile.id,
-            registerNumber: profile.register_number || profile.registerNumber,
-            name: profile.full_name || profile.fullName || 'Profile Pending',
-            email: profile.email,
-            phone: profile.phone_number || profile.phoneNumber,
-            location: profile.location,
-            currentYear: cy,
-            currentTerm: ct,
-            year: cy ? getAcademicYearDisplay(cy) : 'Not Provided',
-            batch: cy ? getBatchLabel(cy) : 'Academic Batch Pending',
-            term: (cy && ct) ? `${cy}-${ct}` : 'Not Provided',
-            sscPercentage: profile.ssc_percentage || profile.sscPercentage,
-            interType: profile.qualification_type || profile.qualificationType,
-            interPercentage: profile.intermediate_percentage || profile.intermediatePercentage,
-            profilePhoto: profile.profile_photo_url || profile.profilePhotoUrl || null,
-            hasBacklogs: profile.has_backlogs ?? profile.hasBacklogs ?? null,
-            backlogCount: profile.backlog_count ?? profile.backlogCount ?? null,
-            mustChangePassword: Boolean(profile.must_change_password ?? profile.mustChangePassword ?? true),
-            onboardingStatus: (profile.is_profile_completed || profile.isProfileCompleted) ? 'Profile Completed' : 'Profile Pending',
-            studentStatus: (profile.is_active || profile.isActive) ? 'Active' : 'Inactive',
-            semesterRecords: (profile.semester_records || profile.aiml_semester_records || []).map((r) => ({
-              term: `Semester ${r.semester_number}`,
-              semNumber: r.semester_number,
-              semesterNumber: r.semester_number,
-              cgpa: r.cumulative_cgpa,
-              status: r.cumulative_cgpa !== null && r.cumulative_cgpa !== undefined && r.cumulative_cgpa !== '' ? 'Updated' : 'Pending Entry',
-              submittedAt: r.submitted_at || r.updated_at
-            }))
-          });
-        }
-      } else {
-        // Token invalid or expired and refresh failed
-        api.clearAuthToken();
-        setCurrentRole(null);
-        localStorage.removeItem(STORAGE_KEYS.AUTH_ROLE);
-      }
-      setLoading(false);
+  const mapStudentProfile = useCallback((profile) => {
+    const cy = profile.current_year || profile.currentYear;
+    const ct = profile.current_term || profile.currentTerm;
+    const rawMustChange = profile.must_change_password ?? profile.mustChangePassword;
+    return {
+      id: profile.id,
+      registerNumber: profile.register_number || profile.registerNumber,
+      name: profile.full_name || profile.fullName || 'Profile Pending',
+      email: profile.email,
+      phone: profile.phone_number || profile.phoneNumber,
+      location: profile.location,
+      currentYear: cy,
+      currentTerm: ct,
+      year: cy ? getAcademicYearDisplay(cy) : 'Not Provided',
+      batch: cy ? getBatchLabel(cy) : 'Academic Batch Pending',
+      term: (cy && ct) ? `${cy}-${ct}` : 'Not Provided',
+      sscPercentage: profile.ssc_percentage || profile.sscPercentage,
+      interType: profile.qualification_type || profile.qualificationType,
+      interPercentage: profile.intermediate_percentage || profile.intermediatePercentage,
+      profilePhoto: profile.profile_photo_url || profile.profilePhotoUrl || null,
+      hasBacklogs: profile.has_backlogs ?? profile.hasBacklogs ?? null,
+      backlogCount: profile.backlog_count ?? profile.backlogCount ?? null,
+      mustChangePassword: rawMustChange !== false,
+      onboardingStatus: (profile.is_profile_completed || profile.isProfileCompleted) ? 'Profile Completed' : 'Profile Pending',
+      studentStatus: (profile.is_active || profile.isActive) ? 'Active' : 'Inactive',
+      semesterRecords: (profile.semester_records || profile.aiml_semester_records || []).map((r) => ({
+        term: `Semester ${r.semester_number}`,
+        semNumber: r.semester_number,
+        semesterNumber: r.semester_number,
+        cgpa: r.cumulative_cgpa,
+        status: r.cumulative_cgpa !== null && r.cumulative_cgpa !== undefined && r.cumulative_cgpa !== '' ? 'Updated' : 'Pending Entry',
+        submittedAt: r.submitted_at || r.updated_at
+      }))
     };
-
-    initializeAuth();
   }, []);
+
+  // Initialize / restore session from backend token (deduplicated & timeout-safe)
+  const initializeAuth = useCallback(async () => {
+    if (initPromiseRef.current) return initPromiseRef.current;
+
+    const run = (async () => {
+      setLoading(true);
+      setSessionError(null);
+      try {
+        const token = api.getAuthToken();
+        if (!token) {
+          localStorage.removeItem(STORAGE_KEYS.AUTH_ROLE);
+          setCurrentRole(null);
+          setActiveStudent(null);
+          return;
+        }
+
+        const res = await api.getCurrentUser();
+
+        if (res.success) {
+          const role = res.user?.role === 'hod' ? 'admin' : 'student';
+
+          if (role === 'admin') {
+            setCurrentRole('admin');
+            localStorage.setItem(STORAGE_KEYS.AUTH_ROLE, 'admin');
+            setSessionError(null);
+            return;
+          }
+
+          const profile = res.profile || res.user?.studentProfile;
+          if (!profile) {
+            api.clearAuthToken();
+            localStorage.removeItem(STORAGE_KEYS.AUTH_ROLE);
+            setCurrentRole(null);
+            setActiveStudent(null);
+            setSessionError({
+              type: 'missing_profile',
+              message: 'Student profile record was not found. Please contact the AIML Department HOD.'
+            });
+            return;
+          }
+
+          setCurrentRole('student');
+          localStorage.setItem(STORAGE_KEYS.AUTH_ROLE, 'student');
+          setActiveStudent(mapStudentProfile(profile));
+          setSessionError(null);
+        } else {
+          const isTransient = ['network_error', 'backend_unavailable', 'config_error'].includes(res.errorType);
+          if (isTransient) {
+            // Preserve valid tokens so user can retry when backend / network recovers
+            setSessionError({
+              type: res.errorType,
+              message: res.error || 'Unable to verify session with the server. Please retry.'
+            });
+          } else {
+            api.clearAuthToken();
+            localStorage.removeItem(STORAGE_KEYS.AUTH_ROLE);
+            setCurrentRole(null);
+            setActiveStudent(null);
+            setSessionError({
+              type: res.errorType || 'expired_session',
+              message: res.error || 'Your authentication session has expired. Please log in again.'
+            });
+          }
+        }
+      } catch (err) {
+        setSessionError({
+          type: 'network_error',
+          message: 'Unable to verify session. Please check your connection and retry.'
+        });
+      } finally {
+        setLoading(false);
+        initPromiseRef.current = null;
+      }
+    })();
+
+    initPromiseRef.current = run;
+    return run;
+  }, [mapStudentProfile]);
+
+  useEffect(() => {
+    initializeAuth();
+  }, [initializeAuth]);
 
   // Fetch HOD data if role is admin
   const refreshHodData = useCallback(async () => {
@@ -161,80 +212,58 @@ export const AuthProvider = ({ children }) => {
   // Login as HOD / Admin
   const loginAsAdmin = async (email, password) => {
     if (!email || !password) {
-      return { success: false, error: 'Please enter both Email and Password.' };
+      return { success: false, errorType: 'validation', error: 'Please enter both Email and Password.' };
     }
 
+    setSessionError(null);
     const res = await api.loginHOD({ email: email.trim(), password: password.trim() });
     if (res.success) {
       setCurrentRole('admin');
       localStorage.setItem(STORAGE_KEYS.AUTH_ROLE, 'admin');
+      setLoading(false);
       await refreshHodData();
       return { success: true };
     }
-    return { success: false, error: res.error || 'Authentication failed' };
+    return { success: false, error: res.error || 'Authentication failed.', errorType: res.errorType };
   };
 
   // Login as Student
   const loginAsStudent = async (registerNumber, password) => {
     if (!registerNumber || !password) {
-      return { success: false, error: 'Please enter Register Number and Password.' };
+      return { success: false, errorType: 'validation', error: 'Please enter Register Number and Password.' };
     }
 
+    setSessionError(null);
     const res = await api.loginStudent({
       registerNumber: registerNumber.trim(),
       password: password.trim()
     });
 
     if (res.success) {
-      setCurrentRole('student');
-      localStorage.setItem(STORAGE_KEYS.AUTH_ROLE, 'student');
-
       const profile = res.profile || res.user?.studentProfile;
-      if (profile) {
-        const cy = profile.current_year || profile.currentYear;
-        const ct = profile.current_term || profile.currentTerm;
-        const studentObj = {
-          id: profile.id,
-          registerNumber: profile.register_number || profile.registerNumber,
-          name: profile.full_name || profile.fullName || 'Profile Pending',
-          email: profile.email,
-          phone: profile.phone_number || profile.phoneNumber,
-          location: profile.location,
-          currentYear: cy,
-          currentTerm: ct,
-          year: cy ? getAcademicYearDisplay(cy) : 'Not Provided',
-          batch: cy ? getBatchLabel(cy) : 'Academic Batch Pending',
-          term: (cy && ct) ? `${cy}-${ct}` : 'Not Provided',
-          sscPercentage: profile.ssc_percentage || profile.sscPercentage,
-          interType: profile.qualification_type || profile.qualificationType,
-          interPercentage: profile.intermediate_percentage || profile.intermediatePercentage,
-          profilePhoto: profile.profile_photo_url || profile.profilePhotoUrl || null,
-          hasBacklogs: profile.has_backlogs ?? profile.hasBacklogs ?? null,
-          backlogCount: profile.backlog_count ?? profile.backlogCount ?? null,
-          mustChangePassword: Boolean(profile.must_change_password ?? profile.mustChangePassword ?? true),
-          onboardingStatus: (profile.is_profile_completed || profile.isProfileCompleted) ? 'Profile Completed' : 'Profile Pending',
-          studentStatus: (profile.is_active || profile.isActive) ? 'Active' : 'Inactive',
-          semesterRecords: (profile.semester_records || profile.aiml_semester_records || []).map((r) => ({
-            term: `Semester ${r.semester_number}`,
-            semNumber: r.semester_number,
-            semesterNumber: r.semester_number,
-            cgpa: r.cumulative_cgpa,
-            status: r.cumulative_cgpa !== null && r.cumulative_cgpa !== undefined && r.cumulative_cgpa !== '' ? 'Updated' : 'Pending Entry',
-            submittedAt: r.submitted_at || r.updated_at
-          }))
-        };
-        setActiveStudent(studentObj);
+      if (!profile) {
+        api.clearAuthToken();
         return {
-          success: true,
-          student: studentObj,
-          mustChangePassword: Boolean(profile.must_change_password ?? profile.mustChangePassword ?? true),
-          onboardingStatus: (profile.is_profile_completed || profile.isProfileCompleted) ? 'Profile Completed' : 'Profile Pending'
+          success: false,
+          errorType: 'missing_profile',
+          error: 'Student profile record not found in department directory.'
         };
       }
-      return { success: true };
+
+      const studentObj = mapStudentProfile(profile);
+      setCurrentRole('student');
+      localStorage.setItem(STORAGE_KEYS.AUTH_ROLE, 'student');
+      setActiveStudent(studentObj);
+      setLoading(false);
+      return {
+        success: true,
+        student: studentObj,
+        mustChangePassword: studentObj.mustChangePassword,
+        onboardingStatus: studentObj.onboardingStatus
+      };
     }
 
-    return { success: false, error: res.error || 'Authentication failed.' };
+    return { success: false, error: res.error || 'Authentication failed.', errorType: res.errorType };
   };
 
   // Create Student Account by HOD
@@ -464,6 +493,8 @@ export const AuthProvider = ({ children }) => {
     api.clearAuthToken();
     setCurrentRole(null);
     setActiveStudent(null);
+    setSessionError(null);
+    setLoading(false);
     localStorage.removeItem(STORAGE_KEYS.AUTH_ROLE);
     localStorage.removeItem(STORAGE_KEYS.ACTIVE_STUDENT_ID);
   };
@@ -472,6 +503,8 @@ export const AuthProvider = ({ children }) => {
     <AuthContext.Provider
       value={{
         loading,
+        sessionError,
+        retryAuth: initializeAuth,
         currentRole,
         isAdminAuthenticated: currentRole === 'admin',
         isStudentAuthenticated: currentRole === 'student',

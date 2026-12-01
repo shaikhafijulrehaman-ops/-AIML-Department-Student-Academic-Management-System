@@ -3,7 +3,7 @@
  * Handles communication with Express REST API and provides seamless fallback to Supabase Client
  */
 
-import { supabase } from './supabaseClient';
+import { supabase, isSupabaseConfigured } from './supabaseClient';
 
 // Official Production Render Backend URL:
 const DEFAULT_RENDER_BACKEND_URL = 'https://aiml-department-student-academic.onrender.com';
@@ -57,8 +57,8 @@ export const setAuthToken = (token, refreshToken = null) => {
     if (refreshToken) {
       localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
     }
-    // Synchronize Supabase Client session for RLS queries and auto-refresh
-    if (supabase?.auth?.setSession) {
+    // Synchronize Supabase Client session only if client Supabase env vars are configured
+    if (isSupabaseConfigured && supabase?.auth?.setSession) {
       const activeRefresh = refreshToken || localStorage.getItem(REFRESH_TOKEN_KEY);
       if (activeRefresh) {
         supabase.auth.setSession({
@@ -78,9 +78,79 @@ export const setAuthToken = (token, refreshToken = null) => {
 export const clearAuthToken = () => {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(REFRESH_TOKEN_KEY);
-  if (supabase?.auth?.signOut) {
+  if (isSupabaseConfigured && supabase?.auth?.signOut) {
     supabase.auth.signOut().catch(() => {});
   }
+};
+
+const REQUEST_TIMEOUT_MS = 25000;
+
+const fetchWithTimeout = async (url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) => {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: options.signal || controller.signal
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+};
+
+const classifyHttpFailure = (status, data, endpoint) => {
+  const serverMsg = data?.error || data?.message || '';
+  const lower = String(serverMsg).toLowerCase();
+
+  if (status === 401) {
+    const isLoginEndpoint = endpoint.includes('/auth/student-login') || endpoint.includes('/auth/login');
+    return {
+      errorType: isLoginEndpoint ? 'invalid_credentials' : 'expired_session',
+      error: serverMsg || (isLoginEndpoint
+        ? 'Invalid credentials provided.'
+        : 'Unauthorized: Your authentication session has expired. Please log in again.')
+    };
+  }
+  if (status === 403) {
+    return {
+      errorType: lower.includes('deactivated') || lower.includes('inactive') ? 'inactive_account' : 'forbidden',
+      error: serverMsg || 'Access denied for this account.'
+    };
+  }
+  if (status === 404) {
+    return {
+      errorType: lower.includes('profile') ? 'missing_profile' : 'not_found',
+      error: serverMsg || 'Requested resource or profile was not found.'
+    };
+  }
+  if (status === 429) {
+    return {
+      errorType: 'rate_limited',
+      error: serverMsg || 'Too many requests. Please wait a moment and try again.'
+    };
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return {
+      errorType: 'backend_unavailable',
+      error: 'Authentication server is temporarily unavailable or waking up. Please try again in a few seconds.'
+    };
+  }
+  if (status >= 500) {
+    if (lower.includes('unavailable') || lower.includes('database') || lower.includes('configuration') || lower.includes('initialized')) {
+      return {
+        errorType: 'config_error',
+        error: 'Database or authentication service configuration issue. Please contact the department administrator.'
+      };
+    }
+    return {
+      errorType: 'backend_unavailable',
+      error: serverMsg || 'Internal server error. Please try again shortly.'
+    };
+  }
+  return {
+    errorType: 'request_error',
+    error: serverMsg || `Request failed with status ${status}`
+  };
 };
 
 let refreshPromise = null;
@@ -90,11 +160,10 @@ export const refreshAuthSession = async () => {
     try {
       const refreshToken = getRefreshToken();
       if (!refreshToken) {
-        return { success: false, error: 'No refresh token available.' };
+        return { success: false, errorType: 'expired_session', error: 'No refresh token available.' };
       }
 
-      // Try backend endpoint first
-      const res = await fetch(buildApiUrl('/auth/refresh'), {
+      const res = await fetchWithTimeout(buildApiUrl('/auth/refresh'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
         body: JSON.stringify({ refreshToken })
@@ -102,23 +171,35 @@ export const refreshAuthSession = async () => {
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.token) {
         setAuthToken(data.token, data.refreshToken || refreshToken);
-        return { success: true, token: data.token, refreshToken: data.refreshToken };
+        return { success: true, token: data.token, refreshToken: data.refreshToken || refreshToken };
       }
 
-      // Fallback: direct Supabase client refresh
-      if (supabase?.auth?.refreshSession) {
-        const { data: sData, error: sErr } = await supabase.auth.refreshSession({ refresh_token: refreshToken });
-        if (!sErr && sData?.session?.access_token) {
-          setAuthToken(sData.session.access_token, sData.session.refresh_token);
-          return { success: true, token: sData.session.access_token, refreshToken: sData.session.refresh_token };
-        }
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        clearAuthToken();
+        return {
+          success: false,
+          status: res.status,
+          errorType: 'expired_session',
+          error: data.error || 'Your session has expired. Please log in again.'
+        };
       }
 
-      clearAuthToken();
-      return { success: false, error: data.error || 'Session refresh failed.' };
+      // Transient server error on refresh: do not destroy refresh token
+      return {
+        success: false,
+        status: res.status,
+        errorType: 'backend_unavailable',
+        error: data.error || 'Unable to reach session service. Please retry.'
+      };
     } catch (err) {
-      clearAuthToken();
-      return { success: false, error: err.message || 'Session refresh error.' };
+      const isTimeout = err?.name === 'AbortError';
+      return {
+        success: false,
+        errorType: isTimeout ? 'backend_unavailable' : 'network_error',
+        error: isTimeout
+          ? 'Session verification timed out. Please retry.'
+          : 'Network error while verifying session. Please check your connection.'
+      };
     } finally {
       refreshPromise = null;
     }
@@ -137,15 +218,16 @@ const request = async (endpoint, options = {}) => {
 
   const url = buildApiUrl(endpoint);
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       ...options,
       headers
     });
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      // If 401 Unauthorized and not retried yet, try token refresh
-      if (res.status === 401 && !options._retried && getRefreshToken()) {
+      // If 401 Unauthorized on non-login endpoint and not retried yet, try token refresh
+      const isAuthLogin = endpoint.includes('/auth/login') || endpoint.includes('/auth/student-login');
+      if (res.status === 401 && !isAuthLogin && !options._retried && getRefreshToken()) {
         const refreshRes = await refreshAuthSession();
         if (refreshRes.success && refreshRes.token) {
           return request(endpoint, {
@@ -157,13 +239,34 @@ const request = async (endpoint, options = {}) => {
             }
           });
         }
+        return {
+          success: false,
+          status: 401,
+          errorType: refreshRes.errorType || 'expired_session',
+          error: refreshRes.error || 'Your authentication session has expired. Please log in again.',
+          code: data.code
+        };
       }
-      const errorMsg = data.error || data.message || `Request failed with status ${res.status}`;
-      return { success: false, status: res.status, error: errorMsg, code: data.code };
+      const classified = classifyHttpFailure(res.status, data, endpoint);
+      return {
+        success: false,
+        status: res.status,
+        error: classified.error,
+        errorType: classified.errorType,
+        code: data.code
+      };
     }
     return { success: true, ...data };
   } catch (err) {
-    return { success: false, fallback: true, error: err.message || 'Network request failed' };
+    const isTimeout = err?.name === 'AbortError';
+    return {
+      success: false,
+      networkError: true,
+      errorType: isTimeout ? 'backend_unavailable' : 'network_error',
+      error: isTimeout
+        ? 'Backend server timed out or is waking up. Please try again in a moment.'
+        : 'Unable to reach the authentication server (network or CORS issue). Please verify your internet connection and try again.'
+    };
   }
 };
 
@@ -171,18 +274,11 @@ export const checkBackendHealth = async () => {
   return request('/api/health', { method: 'GET' });
 };
 
-// Helper: Deterministic student email
-const getDeterministicStudentEmail = (regNo) => {
-  const clean = String(regNo).trim().toUpperCase();
-  return `${clean.toLowerCase()}@student.aiml.mictech.ac.in`;
-};
-
 // ==========================================
-// AUTHENTICATION APIS (Dual Mode: Express / Supabase Direct)
+// AUTHENTICATION APIS (Backend Express API Only — No Direct Supabase Bypass)
 // ==========================================
 
 export const loginHOD = async ({ email, password }) => {
-  // 1. Try Express backend
   const res = await request('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify({ email, password })
@@ -191,66 +287,12 @@ export const loginHOD = async ({ email, password }) => {
     setAuthToken(res.token, res.refreshToken);
     return res;
   }
-  // Return server response directly if it responded with an authentication status (e.g. 401, 403, 400)
-  if (!res.fallback && res.status !== 405 && res.status !== 404) {
-    return res;
-  }
-
-  // 2. Direct Supabase Auth fallback (when frontend is deployed alone on Vercel)
-  try {
-    const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-      email: email.trim().toLowerCase(),
-      password: password
-    });
-
-    if (authError || !authData?.user || !authData?.session) {
-      return {
-        success: false,
-        error: authError?.message || 'Invalid email or password.'
-      };
-    }
-
-    const token = authData.session.access_token;
-    const refreshToken = authData.session.refresh_token;
-    setAuthToken(token, refreshToken);
-
-    // Verify HOD role in database
-    const { data: roleRecord, error: roleError } = await supabase
-      .from('aiml_user_roles')
-      .select('role, is_active')
-      .eq('user_id', authData.user.id)
-      .maybeSingle();
-
-    if (roleError || !roleRecord || roleRecord.role !== 'hod' || !roleRecord.is_active) {
-      await supabase.auth.signOut();
-      clearAuthToken();
-      return {
-        success: false,
-        error: 'Access denied: You do not possess active HOD administrative permissions.'
-      };
-    }
-
-    return {
-      success: true,
-      message: 'HOD authenticated successfully.',
-      token,
-      refreshToken,
-      user: {
-        id: authData.user.id,
-        email: authData.user.email,
-        role: 'hod',
-        name: authData.user.user_metadata?.name || 'Dr. Thatibalamuralikrishna'
-      }
-    };
-  } catch (err) {
-    return { success: false, error: err.message || 'Authentication failed' };
-  }
+  return res;
 };
 
 export const loginStudent = async ({ registerNumber, password }) => {
   const cleanRegNo = String(registerNumber).trim().toUpperCase();
 
-  // 1. Try Express backend
   const res = await request('/api/auth/student-login', {
     method: 'POST',
     body: JSON.stringify({ registerNumber: cleanRegNo, password })
@@ -259,117 +301,20 @@ export const loginStudent = async ({ registerNumber, password }) => {
     setAuthToken(res.token, res.refreshToken);
     return res;
   }
-  // Return server response directly if it responded with an authentication status (e.g. 401, 403, 400)
-  if (!res.fallback && res.status !== 405 && res.status !== 404) {
-    return res;
-  }
-
-  // 2. Direct Supabase Auth fallback
-  try {
-    const email = getDeterministicStudentEmail(cleanRegNo);
-    const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-      email,
-      password
-    });
-
-    if (authError || !authData?.user || !authData?.session) {
-      return {
-        success: false,
-        error: authError?.message || 'Invalid Register Number or password.'
-      };
-    }
-
-    const token = authData.session.access_token;
-    const refreshToken = authData.session.refresh_token;
-    setAuthToken(token, refreshToken);
-
-    // Fetch and strictly verify student profile
-    const { data: profile, error: profileError } = await supabase
-      .from('aiml_student_profiles')
-      .select('*')
-      .eq('user_id', authData.user.id)
-      .maybeSingle();
-
-    if (profileError || !profile || !profile.is_active) {
-      await supabase.auth.signOut();
-      clearAuthToken();
-      return {
-        success: false,
-        error: 'Access denied: Your student account is inactive or not found.'
-      };
-    }
-
-    return {
-      success: true,
-      message: 'Student authenticated successfully.',
-      token,
-      user: {
-        id: authData.user.id,
-        role: 'student',
-        registerNumber: cleanRegNo,
-        studentProfile: profile
-      },
-      profile
-    };
-  } catch (err) {
-    return { success: false, error: err.message || 'Authentication failed' };
-  }
+  return res;
 };
 
+let currentUserInFlight = null;
 export const getCurrentUser = async () => {
-  // Always query backend first for verified session and roles
-  const res = await request('/api/auth/me', { method: 'GET' });
-  if (res.success) return res;
-  if (!res.fallback && res.status !== 404 && res.status !== 405) {
-    return res;
-  }
-
-  try {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session?.user) {
-      return { success: false, error: 'No active session' };
+  if (currentUserInFlight) return currentUserInFlight;
+  currentUserInFlight = (async () => {
+    try {
+      return await request('/api/auth/me', { method: 'GET' });
+    } finally {
+      currentUserInFlight = null;
     }
-
-    const user = session.user;
-    const { data: roleRecord } = await supabase
-      .from('aiml_user_roles')
-      .select('role, is_active')
-      .eq('user_id', user.id)
-      .maybeSingle();
-
-    if (roleRecord?.role === 'hod' && roleRecord?.is_active) {
-      return {
-        success: true,
-        user: {
-          id: user.id,
-          email: user.email,
-          role: 'hod'
-        }
-      };
-    }
-
-    const { data: profile } = await supabase
-      .from('aiml_student_profiles')
-      .select('*')
-      .eq('user_id', user.id)
-      .maybeSingle();
-
-    if (profile && profile.is_active) {
-      return {
-        success: true,
-        user: {
-          id: user.id,
-          email: user.email,
-          role: 'student',
-          studentProfile: profile
-        }
-      };
-    }
-
-    return { success: false, error: 'User does not possess an active role.' };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
+  })();
+  return currentUserInFlight;
 };
 
 // ==========================================
@@ -384,20 +329,8 @@ export const fetchHodStudents = async (filters = {}) => {
   if (filters.search) params.append('search', filters.search);
   const query = params.toString() ? `?${params.toString()}` : '';
   const res = await request(`/api/hod/students${query}`, { method: 'GET' });
-  if (res.success || (!res.fallback && res.status !== 404 && res.status !== 405)) {
-    const list = res.students || res.data || [];
-    return { ...res, students: list, data: list };
-  }
-
-  try {
-    const { data, error } = await supabase
-      .from('aiml_student_profiles')
-      .select('*, aiml_semester_records(*)');
-    if (error) return { success: false, error: error.message };
-    return { success: true, students: data || [], data: data || [] };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
+  const list = res.students || res.data || [];
+  return { ...res, students: list, data: list };
 };
 
 export const fetchHodStudentDetails = async (id) => {
