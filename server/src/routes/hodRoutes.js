@@ -2,6 +2,7 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { supabaseAdmin, isSupabaseAdminReady } from '../config/supabaseAdmin.js';
 import { requireAuth, requireHodRole, getDeterministicStudentEmail } from '../middleware/authMiddleware.js';
+import { accountCreationLimiter, passwordResetLimiter } from '../middleware/rateLimiter.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function isValidUUID(id) {
@@ -53,7 +54,7 @@ router.use(requireHodRole);
  * 6. Executes compensating rollback (deleting Auth user) if profile/role creation fails.
  * 7. Records administrative audit log.
  */
-router.post('/students', async (req, res, next) => {
+router.post('/students', accountCreationLimiter, async (req, res, next) => {
   let createdAuthUserId = null;
   try {
     const { registerNumber, initialPassword } = req.body;
@@ -166,20 +167,24 @@ router.post('/students', async (req, res, next) => {
     }
 
     // 6. Record administrative audit log
-    await supabaseAdmin
-      .from('aiml_audit_logs')
-      .insert({
-        actor_user_id: req.user.id,
-        action: 'HOD_CREATE_STUDENT_ACCOUNT',
-        entity_name: 'aiml_student_profiles',
-        entity_id: studentProfile.id,
-        metadata: {
-          register_number: cleanRegNo,
-          student_profile_id: studentProfile.id,
-          created_by_hod: req.user.id
-        },
-        created_at: new Date().toISOString()
-      });
+    try {
+      await supabaseAdmin
+        .from('aiml_audit_logs')
+        .insert({
+          actor_user_id: req.user.id,
+          action: 'HOD_CREATE_STUDENT_ACCOUNT',
+          table_name: 'aiml_student_profiles',
+          record_id: studentProfile.id,
+          metadata: {
+            register_number: cleanRegNo,
+            student_profile_id: studentProfile.id,
+            created_by_hod: req.user.id
+          },
+          created_at: new Date().toISOString()
+        });
+    } catch (logErr) {
+      console.error('[HODService] Audit log insert failed:', logErr?.message);
+    }
 
     const studentData = {
       id: studentProfile.id,
@@ -306,8 +311,19 @@ router.get('/students', async (req, res, next) => {
       );
     }
 
-    // Generate signed URLs for private profile photos
-    const photoPaths = filtered
+    const totalCount = filtered.length;
+    let paginated = filtered;
+    const pageNum = req.query.page ? parseInt(req.query.page, 10) : null;
+    const limitNum = req.query.limit ? parseInt(req.query.limit, 10) : (req.query.pageSize ? parseInt(req.query.pageSize, 10) : null);
+
+    if (pageNum && limitNum && !isNaN(pageNum) && !isNaN(limitNum) && pageNum > 0 && limitNum > 0) {
+      const safeLimit = Math.min(limitNum, 100);
+      const startIndex = (pageNum - 1) * safeLimit;
+      paginated = filtered.slice(startIndex, startIndex + safeLimit);
+    }
+
+    // Generate signed URLs for private profile photos on current page only
+    const photoPaths = paginated
       .map(s => s.profile_photo_path)
       .filter(p => p && typeof p === 'string' && p.trim().length > 0);
 
@@ -330,7 +346,7 @@ router.get('/students', async (req, res, next) => {
       }
     }
 
-    const studentsWithUrls = filtered.map(s => ({
+    const studentsWithUrls = paginated.map(s => ({
       ...s,
       profile_photo_url: s.profile_photo_path ? (signedUrlMap[s.profile_photo_path] || null) : null
     }));
@@ -338,126 +354,11 @@ router.get('/students', async (req, res, next) => {
     return res.json({
       success: true,
       count: studentsWithUrls.length,
+      totalCount,
+      page: pageNum || 1,
+      totalPages: limitNum ? Math.ceil(totalCount / limitNum) : 1,
       data: studentsWithUrls,
       students: studentsWithUrls
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-/**
- * GET /api/hod/students/:id
- * Fetches single student full profile with semester records and campaign assignments.
- */
-router.get('/students/:id', async (req, res, next) => {
-  try {
-    const { id } = req.params;
-
-    const { data: profile, error } = await supabaseAdmin
-      .from('aiml_student_profiles')
-      .select(`
-        *,
-        aiml_semester_records (
-          id,
-          semester_number,
-          cumulative_cgpa,
-          updated_at
-        ),
-        aiml_campaign_students (
-          id,
-          campaign_id,
-          status,
-          assigned_at,
-          submitted_at,
-          aiml_update_campaigns (
-            id,
-            title,
-            target_year,
-            target_term,
-            target_semester
-          )
-        )
-      `)
-      .eq('id', id)
-      .single();
-
-    if (error || !profile) {
-      return res.status(404).json({
-        success: false,
-        error: 'Student record not found.'
-      });
-    }
-
-    let signedPhotoUrl = null;
-    if (profile.profile_photo_path) {
-      const { data: sData } = await supabaseAdmin.storage
-        .from('aiml-student-photos')
-        .createSignedUrl(profile.profile_photo_path, 86400);
-      signedPhotoUrl = sData?.signedUrl || null;
-    }
-
-    return res.json({
-      success: true,
-      data: {
-        ...profile,
-        profile_photo_url: signedPhotoUrl
-      }
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-/**
- * PATCH /api/hod/students/:id/status
- * Toggles student active / inactive status.
- */
-router.patch('/students/:id/status', async (req, res, next) => {
-  try {
-    const { id } = req.params;
-    const { isActive } = req.body;
-
-    if (typeof isActive !== 'boolean') {
-      return res.status(400).json({
-        success: false,
-        error: 'isActive must be a boolean.'
-      });
-    }
-
-    const { data: updated, error } = await supabaseAdmin
-      .from('aiml_student_profiles')
-      .update({
-        is_active: isActive,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', id)
-      .select('id, register_number, is_active')
-      .single();
-
-    if (error || !updated) {
-      return res.status(500).json({
-        success: false,
-        error: 'Failed to update student status.'
-      });
-    }
-
-    // Audit log
-    await supabaseAdmin
-      .from('aiml_audit_logs')
-      .insert({
-        actor_user_id: req.user.id,
-        action: isActive ? 'HOD_ACTIVATE_STUDENT' : 'HOD_DEACTIVATE_STUDENT',
-        entity_name: 'aiml_student_profiles',
-        entity_id: id,
-        metadata: { is_active: isActive },
-        created_at: new Date().toISOString()
-      });
-
-    return res.json({
-      success: true,
-      message: `Student account ${updated.register_number} ${isActive ? 'activated' : 'deactivated'}.`,
-      data: updated
     });
   } catch (err) {
     next(err);
@@ -515,72 +416,346 @@ router.patch('/students/:id/academic', async (req, res, next) => {
   }
 });
 
+const SEMESTER_TERM_LABELS = Object.freeze({
+  1: 'Semester 1-1',
+  2: 'Semester 1-2',
+  3: 'Semester 2-1',
+  4: 'Semester 2-2',
+  5: 'Semester 3-1',
+  6: 'Semester 3-2',
+  7: 'Semester 4-1',
+  8: 'Semester 4-2'
+});
+
+const YEAR_TO_BATCH_YEAR = Object.freeze({
+  2: 2025,
+  3: 2024,
+  4: 2023
+});
+
+function formatStudentTrackingDto(student, extra = {}) {
+  const yearNum = student.current_year ? Number(student.current_year) : null;
+  const termNum = student.current_term ? Number(student.current_term) : null;
+  const batchYear = student.admission_year || (yearNum ? YEAR_TO_BATCH_YEAR[yearNum] : null);
+  const batch = batchYear ? `${batchYear} Batch` : 'Academic Batch Pending';
+  const termLabel = (yearNum && termNum) ? `${yearNum}-${termNum}` : 'Not Provided';
+
+  return {
+    id: student.id,
+    registerNumber: student.register_number,
+    fullName: student.full_name || 'Profile Pending',
+    location: student.location || 'Not Provided',
+    currentYear: yearNum,
+    currentTerm: termNum,
+    batchYear,
+    batch,
+    termLabel,
+    hasBacklogs: student.has_backlogs ?? null,
+    backlogCount: student.backlog_count ?? null,
+    isProfileCompleted: Boolean(student.is_profile_completed),
+    ...extra
+  };
+}
+
 /**
- * POST /api/hod/campaigns
- * Creates a new update campaign and enrolls eligible students.
+ * Computes direct semester-wise submission classification directly from aiml_student_profiles and aiml_semester_records.
  */
-router.post('/campaigns', async (req, res, next) => {
+async function evaluateSemesterTracking({ semNum, query }) {
+  const { data: students, error: studentErr } = await supabaseAdmin
+    .from('aiml_student_profiles')
+    .select(`
+      id,
+      register_number,
+      full_name,
+      email,
+      phone_number,
+      location,
+      current_year,
+      current_term,
+      admission_year,
+      profile_photo_path,
+      has_backlogs,
+      backlog_count,
+      is_active,
+      is_profile_completed,
+      created_at,
+      updated_at
+    `)
+    .order('register_number', { ascending: true });
+
+  if (studentErr) {
+    throw new Error('Failed to fetch department student profiles.');
+  }
+
+  const { data: semRecords, error: semErr } = await supabaseAdmin
+    .from('aiml_semester_records')
+    .select('id, student_profile_id, semester_number, cumulative_cgpa, created_at, updated_at')
+    .eq('semester_number', semNum);
+
+  if (semErr) {
+    throw new Error('Failed to fetch semester academic records.');
+  }
+
+  // Index saved CGPA records for the requested semester_number
+  const recordByStudentId = {};
+  (semRecords || []).forEach((rec) => {
+    if (rec && rec.student_profile_id && Number(rec.semester_number) === semNum) {
+      recordByStudentId[rec.student_profile_id] = rec;
+    }
+  });
+
+  const filterYearRaw = query.year;
+  const filterBatchRaw = query.batch;
+  const filterTermRaw = query.term;
+  const filterLocationRaw = query.location;
+  const filterBacklogRaw = query.backlogStatus;
+  const filterProfileRaw = query.profileCompletion || query.completion;
+  const searchRaw = query.search;
+
+  const parsedYear = (filterYearRaw && filterYearRaw !== 'All')
+    ? parseInt(String(filterYearRaw).replace(/\D/g, ''), 10)
+    : null;
+  const parsedBatch = (filterBatchRaw && filterBatchRaw !== 'All')
+    ? parseInt(String(filterBatchRaw).replace(/\D/g, ''), 10)
+    : null;
+
+  let parsedTermYear = null;
+  let parsedTermNum = null;
+  if (filterTermRaw && filterTermRaw !== 'All') {
+    const tStr = String(filterTermRaw).trim();
+    if (tStr.includes('-')) {
+      const parts = tStr.split('-');
+      parsedTermYear = parseInt(parts[0], 10) || null;
+      parsedTermNum = parseInt(parts[1], 10) || null;
+    } else {
+      parsedTermNum = parseInt(tStr.replace(/\D/g, ''), 10) || null;
+    }
+  }
+
+  const searchLower = (searchRaw && typeof searchRaw === 'string') ? searchRaw.trim().toLowerCase() : '';
+  const locationLower = (filterLocationRaw && filterLocationRaw !== 'All') ? String(filterLocationRaw).trim().toLowerCase() : '';
+
+  const submitted = [];
+  const pending = [];
+  const notYetEligible = [];
+  const academicDetailsPending = [];
+
+  for (const s of (students || [])) {
+    if (!s || s.is_active === false) continue;
+
+    const yearNum = s.current_year ? Number(s.current_year) : null;
+    const termNum = s.current_term ? Number(s.current_term) : null;
+    const derivedBatchYear = s.admission_year || (yearNum ? YEAR_TO_BATCH_YEAR[yearNum] : null);
+
+    // Apply HOD directory/tracking filters
+    if (parsedYear && yearNum !== parsedYear) continue;
+    if (parsedBatch && derivedBatchYear !== parsedBatch) continue;
+    if (parsedTermYear && yearNum !== parsedTermYear) continue;
+    if (parsedTermNum && termNum !== parsedTermNum) continue;
+    if (locationLower && (!s.location || s.location.trim().toLowerCase() !== locationLower)) continue;
+
+    if (filterBacklogRaw && filterBacklogRaw !== 'All') {
+      if (filterBacklogRaw === 'No Backlogs' || filterBacklogRaw === 'no') {
+        if (s.has_backlogs !== false) continue;
+      } else if (filterBacklogRaw === 'With Backlogs' || filterBacklogRaw === 'yes') {
+        if (s.has_backlogs !== true) continue;
+      } else if (filterBacklogRaw === 'Not Provided' || filterBacklogRaw === 'pending') {
+        if (s.has_backlogs !== null && s.has_backlogs !== undefined) continue;
+      }
+    }
+
+    if (filterProfileRaw && filterProfileRaw !== 'All') {
+      const wantCompleted = filterProfileRaw === 'Completed' || filterProfileRaw === 'Profile Completed' || filterProfileRaw === 'completed';
+      const wantPending = filterProfileRaw === 'Pending' || filterProfileRaw === 'Profile Pending' || filterProfileRaw === 'pending';
+      if (wantCompleted && !s.is_profile_completed) continue;
+      if (wantPending && s.is_profile_completed) continue;
+    }
+
+    if (searchLower) {
+      const regMatch = s.register_number && s.register_number.toLowerCase().includes(searchLower);
+      const nameMatch = s.full_name && s.full_name.toLowerCase().includes(searchLower);
+      if (!regMatch && !nameMatch) continue;
+    }
+
+    const hasValidStanding = Boolean(
+      yearNum && yearNum >= 2 && yearNum <= 4 &&
+      termNum && (termNum === 1 || termNum === 2)
+    );
+    const isAcademicProfileComplete = Boolean(s.is_profile_completed) && hasValidStanding;
+
+    if (!isAcademicProfileComplete) {
+      academicDetailsPending.push(
+        formatStudentTrackingDto(s, {
+          maxCompletedSem: 0,
+          cgpa: null,
+          lastUpdated: s.updated_at || null,
+          submissionStatus: 'Academic Details Pending',
+          _photoPath: s.profile_photo_path || null
+        })
+      );
+      continue;
+    }
+
+    const maxCompletedSem = ((yearNum - 1) * 2) + termNum - 1;
+    if (semNum > maxCompletedSem) {
+      notYetEligible.push(
+        formatStudentTrackingDto(s, {
+          maxCompletedSem,
+          cgpa: null,
+          lastUpdated: null,
+          submissionStatus: 'Not Yet Eligible',
+          _photoPath: s.profile_photo_path || null
+        })
+      );
+      continue;
+    }
+
+    // Student is eligible for semNum; look up saved record in aiml_semester_records
+    let matchedRec = recordByStudentId[s.id];
+    if (!matchedRec && Array.isArray(s.aiml_semester_records)) {
+      matchedRec = s.aiml_semester_records.find((r) => Number(r.semester_number) === semNum);
+    }
+
+    const rawCgpa = matchedRec?.cumulative_cgpa;
+    const numCgpa = rawCgpa !== null && rawCgpa !== undefined && String(rawCgpa).trim() !== '' ? Number(rawCgpa) : null;
+
+    if (numCgpa !== null && !isNaN(numCgpa) && numCgpa >= 0) {
+      submitted.push(
+        formatStudentTrackingDto(s, {
+          maxCompletedSem,
+          cgpa: Math.round(numCgpa * 100) / 100,
+          lastUpdated: matchedRec.updated_at || matchedRec.created_at || null,
+          submissionStatus: 'Submitted',
+          _photoPath: s.profile_photo_path || null
+        })
+      );
+    } else {
+      pending.push(
+        formatStudentTrackingDto(s, {
+          maxCompletedSem,
+          cgpa: null,
+          lastUpdated: null,
+          submissionStatus: 'Pending Submission',
+          _photoPath: s.profile_photo_path || null
+        })
+      );
+    }
+  }
+
+  const totalEligibleStudents = submitted.length + pending.length;
+  const submissionPercentage = totalEligibleStudents > 0
+    ? Math.round((submitted.length / totalEligibleStudents) * 100)
+    : 0;
+
+  return {
+    semesterNumber: semNum,
+    semesterLabel: SEMESTER_TERM_LABELS[semNum],
+    summary: {
+      totalEligibleStudents,
+      submittedStudents: submitted.length,
+      pendingStudents: pending.length,
+      submissionPercentage,
+      notYetEligibleStudents: notYetEligible.length,
+      academicDetailsPending: academicDetailsPending.length
+    },
+    submitted,
+    pending,
+    notYetEligible,
+    academicDetailsPending
+  };
+}
+
+/**
+ * GET /api/hod/semester-tracking
+ * Direct semester-wise academic record tracking directly from public.aiml_semester_records.
+ */
+router.get('/semester-tracking', async (req, res, next) => {
   try {
-    const { title, targetYear, targetTerm, targetSemester, instructions, deadline } = req.body;
+    const rawSem = req.query.semesterNumber ?? req.query.semester ?? '1';
+    const semNum = parseInt(String(rawSem), 10);
 
-    if (!title || typeof title !== 'string' || title.trim().length === 0) {
-      return res.status(400).json({ success: false, error: 'Campaign title is required.' });
-    }
-
-    const y = parseInt(targetYear, 10);
-    const t = parseInt(targetTerm, 10);
-    const sem = parseInt(targetSemester, 10);
-
-    if (isNaN(y) || y < 2 || y > 4) {
-      return res.status(400).json({ success: false, error: 'Valid target year (2, 3, or 4) is required.' });
-    }
-
-    if (isNaN(t) || t < 1 || t > 2) {
-      return res.status(400).json({ success: false, error: 'Valid target term (1 or 2) is required.' });
-    }
-
-    if (isNaN(sem) || sem < 1 || sem > 8) {
-      return res.status(400).json({ success: false, error: 'Valid target semester (1 to 8) is required.' });
-    }
-
-    // Verify academic mapping formula: latest completed semester = ((y - 1) * 2) + t - 1
-    const expectedSem = ((y - 1) * 2) + t - 1;
-    if (sem !== expectedSem) {
+    if (isNaN(semNum) || semNum < 1 || semNum > 8) {
       return res.status(400).json({
         success: false,
-        error: `Invalid target semester ${sem} for Year ${y} Term ${t}. The eligible completed semester is Semester ${expectedSem}.`
+        error: 'Valid semesterNumber (1 to 8) is required.'
       });
     }
 
-    const { data: campaign, error } = await supabaseAdmin
-      .from('aiml_update_campaigns')
-      .insert({
-        title: title.trim(),
-        target_year: y,
-        target_term: t,
-        target_semester: sem,
-        instructions: (instructions || '').trim(),
-        deadline: deadline || null,
-        is_active: true,
-        created_by: req.user.id,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      })
-      .select('*')
-      .single();
+    const result = await evaluateSemesterTracking({ semNum, query: req.query });
 
-    if (error || !campaign) {
-      console.error('[HODService] Campaign creation failed:', error?.message);
-      return res.status(500).json({
-        success: false,
-        error: `Failed to create campaign: ${error?.message || 'Database error'}`
-      });
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const rawPageSize = parseInt(String(req.query.pageSize || req.query.limit || '25'), 10) || 25;
+    const pageSize = Math.min(Math.max(1, rawPageSize), 100);
+
+    const paginate = (arr) => {
+      const start = (page - 1) * pageSize;
+      return arr.slice(start, start + pageSize);
+    };
+
+    const pagedSubmitted = paginate(result.submitted);
+    const pagedPending = paginate(result.pending);
+    const pagedNotEligible = paginate(result.notYetEligible);
+    const pagedIncomplete = paginate(result.academicDetailsPending);
+
+    // Collect photo paths only for visible paginated rows and sign via storage
+    const visibleItems = [...pagedSubmitted, ...pagedPending, ...pagedNotEligible, ...pagedIncomplete];
+    const photoPaths = Array.from(new Set(visibleItems.map((item) => item._photoPath).filter(Boolean)));
+
+    const signedUrlMap = {};
+    if (photoPaths.length > 0 && supabaseAdmin.storage?.from) {
+      try {
+        const { data: signedResults } = await supabaseAdmin.storage
+          .from('aiml-student-photos')
+          .createSignedUrls(photoPaths, 86400);
+        if (Array.isArray(signedResults)) {
+          signedResults.forEach((r) => {
+            if (r && r.path && r.signedUrl) {
+              signedUrlMap[r.path] = r.signedUrl;
+            }
+          });
+        }
+      } catch (signErr) {
+        console.error('[HODService] Error generating signed URLs for semester tracking:', signErr.message);
+      }
     }
 
-    return res.status(201).json({
+    const finalizeRows = (items) =>
+      items.map(({ _photoPath, ...rest }) => ({
+        ...rest,
+        profilePhotoUrl: _photoPath ? (signedUrlMap[_photoPath] || null) : null
+      }));
+
+    return res.json({
       success: true,
-      message: 'Campaign created successfully.',
-      data: campaign
+      semesterNumber: result.semesterNumber,
+      semesterLabel: result.semesterLabel,
+      page,
+      pageSize,
+      summary: result.summary,
+      pagination: {
+        submitted: {
+          total: result.submitted.length,
+          totalPages: Math.max(1, Math.ceil(result.submitted.length / pageSize))
+        },
+        pending: {
+          total: result.pending.length,
+          totalPages: Math.max(1, Math.ceil(result.pending.length / pageSize))
+        },
+        notYetEligible: {
+          total: result.notYetEligible.length,
+          totalPages: Math.max(1, Math.ceil(result.notYetEligible.length / pageSize))
+        },
+        academicDetailsPending: {
+          total: result.academicDetailsPending.length,
+          totalPages: Math.max(1, Math.ceil(result.academicDetailsPending.length / pageSize))
+        }
+      },
+      data: {
+        submitted: finalizeRows(pagedSubmitted),
+        pending: finalizeRows(pagedPending),
+        notYetEligible: finalizeRows(pagedNotEligible),
+        academicDetailsPending: finalizeRows(pagedIncomplete)
+      }
     });
   } catch (err) {
     next(err);
@@ -588,59 +763,89 @@ router.post('/campaigns', async (req, res, next) => {
 });
 
 /**
- * GET /api/hod/campaigns
- * Lists all campaigns with live student assignment counts.
+ * GET /api/hod/semester-tracking/export
+ * Protected HOD export dataset for PDF & XLSX exports (never exposes passwords, auth IDs, or private storage info).
  */
-router.get('/campaigns', async (req, res, next) => {
+router.get('/semester-tracking/export', async (req, res, next) => {
   try {
-    const { data: campaigns, error } = await supabaseAdmin
-      .from('aiml_update_campaigns')
-      .select(`
-        *,
-        aiml_campaign_students (
-          id,
-          status,
-          student_profile_id
-        )
-      `)
-      .order('created_at', { ascending: false });
+    const rawSem = req.query.semesterNumber ?? req.query.semester ?? '1';
+    const semNum = parseInt(String(rawSem), 10);
 
-    if (error) {
-      console.error('[HODService] Error fetching campaigns:', error.message);
-      return res.status(500).json({ success: false, error: 'Failed to fetch campaigns.' });
+    if (isNaN(semNum) || semNum < 1 || semNum > 8) {
+      return res.status(400).json({
+        success: false,
+        error: 'Valid semesterNumber (1 to 8) is required.'
+      });
     }
 
-    const formatted = (campaigns || []).map(c => {
-      const students = c.aiml_campaign_students || [];
-      const totalAssigned = students.length;
-      const submitted = students.filter(s => s.status === 'submitted').length;
-      const pending = students.filter(s => s.status === 'pending').length;
-      const progress = totalAssigned > 0 ? Math.round((submitted / totalAssigned) * 100) : 0;
+    const bucket = String(req.query.bucket || 'all').toLowerCase();
+    const result = await evaluateSemesterTracking({ semNum, query: req.query });
 
-      return {
-        id: c.id,
-        title: c.title,
-        targetYear: c.target_year,
-        targetTerm: c.target_term,
-        targetSemester: c.target_semester,
-        instructions: c.instructions,
-        deadline: c.deadline,
-        isActive: c.is_active,
-        createdAt: c.created_at,
-        totalAssigned,
-        submitted,
-        pending,
-        progress
-      };
-    });
+    const stripInternalFields = (list) =>
+      list.map((row) => ({
+        selectedSemester: `${result.semesterLabel} (Sem ${result.semesterNumber})`,
+        semesterNumber: result.semesterNumber,
+        batch: row.batch,
+        fullName: row.fullName,
+        registerNumber: row.registerNumber,
+        termLabel: row.termLabel,
+        cgpa: row.cgpa,
+        submissionStatus: row.submissionStatus,
+        lastUpdated: row.lastUpdated
+      }));
+
+    let exportRows = [];
+    if (bucket === 'submitted') {
+      exportRows = stripInternalFields(result.submitted);
+    } else if (bucket === 'pending') {
+      exportRows = stripInternalFields(result.pending);
+    } else if (bucket === 'not_eligible') {
+      exportRows = stripInternalFields(result.notYetEligible);
+    } else if (bucket === 'incomplete') {
+      exportRows = stripInternalFields(result.academicDetailsPending);
+    } else {
+      exportRows = [
+        ...stripInternalFields(result.submitted),
+        ...stripInternalFields(result.pending)
+      ];
+    }
 
     return res.json({
       success: true,
-      data: formatted
+      semesterNumber: result.semesterNumber,
+      semesterLabel: result.semesterLabel,
+      bucket,
+      summary: result.summary,
+      count: exportRows.length,
+      data: exportRows
     });
   } catch (err) {
     next(err);
   }
+});
+
+/**
+ * POST /api/hod/campaigns (RETIRED)
+ * Campaign creation workflow is retired. Historical records remain preserved in DB.
+ */
+router.post('/campaigns', async (req, res) => {
+  return res.status(410).json({
+    success: false,
+    code: 'WORKFLOW_RETIRED',
+    error: 'Request-based update campaign creation has been retired. Use direct Semester Tracking instead.'
+  });
+});
+
+/**
+ * GET /api/hod/campaigns (DEPRECATED - Read-only compatibility)
+ */
+router.get('/campaigns', async (req, res) => {
+  return res.json({
+    success: true,
+    deprecated: true,
+    data: [],
+    campaigns: []
+  });
 });
 
 /**
@@ -796,7 +1001,7 @@ router.get('/students/:id', async (req, res, next) => {
  * 5. Sets must_change_password = true in database.
  * 6. Records audit event and delivers temporary password once.
  */
-router.post('/students/:id/reset-password', async (req, res, next) => {
+router.post('/students/:id/reset-password', passwordResetLimiter, async (req, res, next) => {
   try {
     const { id } = req.params;
     if (!isValidUUID(id)) {
@@ -854,17 +1059,22 @@ router.post('/students/:id/reset-password', async (req, res, next) => {
     }
 
     // Record audit log
-    await supabaseAdmin.from('aiml_audit_logs').insert({
-      user_id: req.user.id,
-      action: 'RESET_STUDENT_PASSWORD',
-      resource_type: 'aiml_student_profiles',
-      resource_id: student.id,
-      details: {
-        register_number: student.register_number,
-        student_id: student.id,
-        performed_by_hod_id: req.user.id
-      }
-    }).catch(() => {});
+    try {
+      await supabaseAdmin.from('aiml_audit_logs').insert({
+        actor_user_id: req.user.id,
+        action: 'RESET_STUDENT_PASSWORD',
+        table_name: 'aiml_student_profiles',
+        record_id: student.id,
+        metadata: {
+          register_number: student.register_number,
+          student_id: student.id,
+          performed_by_hod_id: req.user.id
+        },
+        created_at: new Date().toISOString()
+      });
+    } catch (logErr) {
+      console.error('[HODService] Audit log insert failed:', logErr?.message);
+    }
 
     return res.json({
       success: true,
@@ -922,23 +1132,29 @@ router.patch('/students/:id/status', async (req, res, next) => {
     }
 
     // Record audit event
-    await supabaseAdmin.from('aiml_audit_logs').insert({
-      user_id: req.user.id,
-      action: isActive ? 'REACTIVATE_STUDENT' : 'DEACTIVATE_STUDENT',
-      resource_type: 'aiml_student_profiles',
-      resource_id: student.id,
-      details: {
-        register_number: student.register_number,
-        previous_status: student.is_active,
-        new_status: isActive,
-        performed_by_hod_id: req.user.id
-      }
-    }).catch(() => {});
+    try {
+      await supabaseAdmin.from('aiml_audit_logs').insert({
+        actor_user_id: req.user.id,
+        action: isActive ? 'REACTIVATE_STUDENT' : 'DEACTIVATE_STUDENT',
+        table_name: 'aiml_student_profiles',
+        record_id: student.id,
+        metadata: {
+          register_number: student.register_number,
+          previous_status: student.is_active,
+          new_status: isActive,
+          performed_by_hod_id: req.user.id
+        },
+        created_at: new Date().toISOString()
+      });
+    } catch (logErr) {
+      console.error('[HODService] Audit log insert failed:', logErr?.message);
+    }
 
     return res.json({
       success: true,
       message: `Student account for ${student.register_number} has been ${isActive ? 'reactivated' : 'deactivated'} successfully.`,
-      student: updated
+      student: updated,
+      data: updated
     });
   } catch (err) {
     next(err);
@@ -1043,18 +1259,23 @@ router.delete('/students/:id', async (req, res, next) => {
     }
 
     // 5. Record audit event
-    await supabaseAdmin.from('aiml_audit_logs').insert({
-      user_id: req.user.id,
-      action: 'PERMANENT_DELETE_STUDENT',
-      resource_type: 'aiml_student_profiles',
-      resource_id: student.id,
-      details: {
-        register_number: student.register_number,
-        deleted_student_id: student.id,
-        deleted_auth_user_id: student.user_id,
-        performed_by_hod_id: req.user.id
-      }
-    }).catch(() => {});
+    try {
+      await supabaseAdmin.from('aiml_audit_logs').insert({
+        actor_user_id: req.user.id,
+        action: 'PERMANENT_DELETE_STUDENT',
+        table_name: 'aiml_student_profiles',
+        record_id: student.id,
+        metadata: {
+          register_number: student.register_number,
+          deleted_student_id: student.id,
+          deleted_auth_user_id: student.user_id,
+          performed_by_hod_id: req.user.id
+        },
+        created_at: new Date().toISOString()
+      });
+    } catch (logErr) {
+      console.error('[HODService] Audit log insert failed:', logErr?.message);
+    }
 
     return res.json({
       success: true,

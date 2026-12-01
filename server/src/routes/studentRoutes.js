@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import multer from 'multer';
 import { supabaseAdmin, isSupabaseAdminReady, createAuthClient } from '../config/supabaseAdmin.js';
 import { getDeterministicStudentEmail } from '../middleware/authMiddleware.js';
+import { uploadRateLimiter, passwordResetLimiter } from '../middleware/rateLimiter.js';
 
 const router = Router();
 
@@ -208,7 +209,7 @@ export async function requireProfileCompleted(req, res, next) {
  * 8. Never exposes service-role credentials or logs plaintext passwords.
  * 9. Handles partial failure safely if Auth update succeeds but database flag update fails.
  */
-router.post('/change-initial-password', requireAuth, async (req, res, next) => {
+router.post('/change-initial-password', requireAuth, passwordResetLimiter, async (req, res, next) => {
   try {
     const { newPassword } = req.body;
 
@@ -711,7 +712,7 @@ router.post('/complete-profile', requireAuth, async (req, res, next) => {
  * Stores authenticated image in private Supabase bucket 'aiml-student-photos'.
  * Validates actual image signatures (JPEG/PNG) and enforces 1 MB maximum.
  */
-router.post('/photo', requireAuth, upload.single('photo'), async (req, res, next) => {
+router.post('/photo', requireAuth, uploadRateLimiter, upload.single('photo'), async (req, res, next) => {
   let uploadedStoragePath = null;
   try {
     const authUserId = req.user.id;
@@ -778,10 +779,10 @@ router.post('/photo', requireAuth, upload.single('photo'), async (req, res, next
       });
 
     if (uploadError) {
-      console.error('[StudentPhoto] Storage upload failed:', uploadError.message);
+      console.error('[StudentPhoto] Storage upload failed.');
       return res.status(500).json({
         success: false,
-        error: 'Failed to upload photo to secure storage: ' + uploadError.message
+        error: 'Failed to upload profile photo. Please try again.'
       });
     }
 
@@ -798,12 +799,12 @@ router.post('/photo', requireAuth, upload.single('photo'), async (req, res, next
       .single();
 
     if (dbError) {
-      console.error('[StudentPhoto] DB update failed. Executing compensating storage cleanup:', dbError.message);
+      console.error('[StudentPhoto] DB update failed. Executing compensating storage cleanup.');
       // Compensating rollback: delete newly uploaded file
       await supabaseAdmin.storage.from('aiml-student-photos').remove([storagePath]).catch(() => {});
       return res.status(500).json({
         success: false,
-        error: 'Failed to persist photo path to student profile: ' + dbError.message
+        error: 'Failed to save profile photo. Please try again.'
       });
     }
 
@@ -1102,7 +1103,7 @@ router.put('/profile', requireAuth, async (req, res, next) => {
 
         // Programmatic Campaign Status Synchronization
         const savedSemNums = recordsToUpsert.map((r) => r.semester_number);
-        await syncMatchingCampaigns(profile.id, savedSemNums, profile.current_year, profile.current_term);
+        await syncMatchingCampaigns(profile.id, savedSemNums, effectiveYear, effectiveTerm);
       }
     }
 

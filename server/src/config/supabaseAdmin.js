@@ -43,8 +43,11 @@ export function createAuthClient() {
     return adminOverride;
   }
   const url = ENV.SUPABASE_URL || process.env.SUPABASE_URL;
-  const key = ENV.SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || ENV.SUPABASE_SECRET_KEY;
-  if (!url || !key) return null;
+  const key = ENV.SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY;
+  if (!url || !key) {
+    console.warn('[createAuthClient] Notice: Dedicated anon/publishable key not configured.');
+    return null;
+  }
   return createClient(url, key, {
     auth: {
       persistSession: false,

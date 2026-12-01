@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { supabaseAdmin, isSupabaseAdminReady, createAuthClient } from '../config/supabaseAdmin.js';
 import { requireAuth, getDeterministicStudentEmail } from '../middleware/authMiddleware.js';
+import { authRateLimiter, passwordResetLimiter } from '../middleware/rateLimiter.js';
 
 const router = Router();
 
@@ -9,11 +10,12 @@ const router = Router();
  *
  * Dedicated HOD / Administrative Authentication:
  * 1. Accepts email and password.
- * 2. Authenticates via Supabase Auth.
- * 3. Strictly verifies that user has 'hod' role in aiml_user_roles.
- * 4. Rejects non-HOD users from accessing administrative console.
+ * 2. Protected with authRateLimiter against brute-force attacks.
+ * 3. Authenticates via Supabase Auth.
+ * 4. Strictly verifies that user has 'hod' role in aiml_user_roles.
+ * 5. Rejects non-HOD users from accessing administrative console.
  */
-router.post('/login', async (req, res, next) => {
+router.post('/login', authRateLimiter, async (req, res, next) => {
   try {
     const { email, password } = req.body;
 
@@ -95,7 +97,7 @@ router.post('/login', async (req, res, next) => {
  * 4. Verifies active account status in aiml_student_profiles.
  * 5. Returns session token, profile completion status, and password change requirement.
  */
-router.post('/student-login', async (req, res, next) => {
+router.post('/student-login', authRateLimiter, async (req, res, next) => {
   try {
     const { registerNumber, password } = req.body;
 
@@ -302,7 +304,7 @@ router.get('/me', requireAuth, async (req, res, next) => {
  * POST /api/auth/refresh
  * Securely refreshes an expired access token using the user's refresh token.
  */
-router.post('/refresh', async (req, res, next) => {
+router.post('/refresh', passwordResetLimiter, async (req, res, next) => {
   try {
     const { refreshToken } = req.body;
     if (!refreshToken || typeof refreshToken !== 'string') {

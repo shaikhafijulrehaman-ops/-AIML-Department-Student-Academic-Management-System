@@ -18,9 +18,7 @@ export const PageContainer = ({
   return (
     <Component
       className={`
-        min-h-screen
-        w-full
-        overflow-x-hidden
+        app-shell
         transition-colors duration-300
         ${isHod ? 'bg-hod-sage text-hod-text' : 'bg-student-almond text-student-text'}
         ${className}

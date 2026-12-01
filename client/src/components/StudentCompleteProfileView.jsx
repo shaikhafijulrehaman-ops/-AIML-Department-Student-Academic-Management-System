@@ -16,6 +16,7 @@ import {
   Loader2
 } from 'lucide-react';
 import CollegeLogo from './CollegeLogo';
+import AppFooter from './AppFooter';
 import BRANDING from '../config/branding';
 import { ALL_SEMESTER_TERMS, getTermsForYear, getMaxCompletedSemForTerm } from '../data/mockData';
 import { uploadStudentPhoto } from '../services/api';
@@ -179,11 +180,10 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
           setPhotoPreview(res.signedUrl);
         }
       } else {
-        setError(res?.error || 'Failed to upload photo to secure storage.');
+        setError(res?.error || 'Failed to upload photo. Please try again.');
       }
     } catch (err) {
-      console.error('Photo upload error:', err);
-      setError(err?.message || 'Failed to upload profile photo.');
+      setError('Failed to upload profile photo. Please try again.');
     } finally {
       setIsUploadingPhoto(false);
     }
@@ -341,7 +341,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
   };
 
   return (
-    <div className="min-h-screen bg-[#E8E0CF] text-[#1F2926] flex flex-col font-sans pb-16">
+    <div className="app-shell bg-[#E8E0CF] text-[#1F2926] font-sans">
       {/* Top Header */}
       <header className="bg-white/90 backdrop-blur-md border-b border-[#D4CAB4] py-3.5 px-4 sm:px-8 shadow-sm sticky top-0 z-30">
         <div className="max-w-4xl mx-auto flex items-center justify-between">
@@ -367,7 +367,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
       </header>
 
       {/* Main Container */}
-      <main className="max-w-4xl mx-auto w-full p-4 sm:p-6 space-y-6">
+      <main className="max-w-4xl mx-auto w-full flex-1 p-4 sm:p-6 space-y-6">
         {/* Welcome Hero Banner */}
         <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#D4CAB4] shadow-md text-center sm:text-left flex flex-col sm:flex-row items-center justify-between gap-6 relative overflow-hidden">
           <div className="absolute top-0 inset-x-0 h-2 bg-gradient-to-r from-[#5E8881] via-[#E8213A] to-[#5E8881]" />
@@ -454,7 +454,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
                 >
                   {isUploadingPhoto ? 'Uploading Photo...' : photoPreview ? 'Change Photo' : 'Upload Photo'}
                 </label>
-                <span className="text-[9px] text-slate-400 font-medium">JPG or PNG (Max 1MB)</span>
+                <span className="text-[10px] text-slate-500 font-medium text-center">JPG or PNG (Max 1MB). Your profile photo is securely stored.</span>
               </div>
 
               {/* Personal Fields Grid */}
@@ -815,6 +815,9 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
 
         </form>
       </main>
+
+      {/* Footer */}
+      <AppFooter variant="student" portalLabel="Student Onboarding" />
     </div>
   );
 }

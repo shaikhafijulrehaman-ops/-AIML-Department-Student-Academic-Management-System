@@ -76,8 +76,33 @@ export const sanitizeFilename = (name) => {
 /**
  * Dynamically generates a meaningful report filename and matching uppercase document title
  */
-export const generateReportNaming = ({ type, request, activeRequest, appliedFilters }) => {
+export const generateReportNaming = ({ type, semesterLabel, semesterNumber, request, activeRequest, appliedFilters }) => {
   const req = request || activeRequest;
+
+  // 0. SEMESTER-WISE DIRECT TRACKING REPORTS
+  if (type === 'semester_submitted' || type === 'semester_pending' || type === 'semester_complete') {
+    const semName = semesterLabel || `Semester ${semesterNumber || 1}`;
+    const semTag = semesterNumber ? `${semName} (Sem ${semesterNumber})` : semName;
+    const statusLabel =
+      type === 'semester_submitted'
+        ? 'Submitted Students'
+        : type === 'semester_pending'
+        ? 'Pending Students'
+        : 'Academic Tracking Report';
+    const baseName = `${semName} ${statusLabel}`;
+    const filename = sanitizeFilename(baseName);
+    const meta = [`Semester: ${semTag}`];
+    if (appliedFilters?.year && appliedFilters.year !== 'All') meta.push(`Year: ${appliedFilters.year}`);
+    if (appliedFilters?.batch && appliedFilters.batch !== 'All') meta.push(`Batch: ${appliedFilters.batch}`);
+    if (appliedFilters?.term && appliedFilters.term !== 'All') meta.push(`Term: ${appliedFilters.term}`);
+    if (appliedFilters?.location && appliedFilters.location !== 'All') meta.push(`Location: ${appliedFilters.location}`);
+    if (appliedFilters?.backlogStatus && appliedFilters.backlogStatus !== 'All') meta.push(`Backlogs: ${appliedFilters.backlogStatus}`);
+    return {
+      filename,
+      title: filename.toUpperCase(),
+      filtersDescription: meta.join(' | ')
+    };
+  }
 
   // 1. PENDING STUDENTS REPORT
   if (type === 'pending' || type === 'pending_tracking') {
@@ -217,6 +242,21 @@ export const generateReportNaming = ({ type, request, activeRequest, appliedFilt
 };
 
 /**
+ * Sanitizes cell values to prevent CSV / Spreadsheet formula injection (CWE-1236)
+ * Neutralizes formula triggers: '=', '+', '-', '@', '\t', '\r'
+ */
+export const sanitizeSpreadsheetCell = (val) => {
+  if (val === undefined || val === null) return 'Not Provided';
+  if (typeof val === 'number') return val;
+  const str = String(val).trim();
+  if (str.length === 0) return '';
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+};
+
+/**
  * Downloads a genuine Excel (.xlsx) OpenXML workbook containing institutional letterhead and data table
  */
 export const downloadExcelReport = ({ title, filename, filtersDescription, columns, data }) => {
@@ -245,7 +285,7 @@ export const downloadExcelReport = ({ title, filename, filtersDescription, colum
     ...data.map(row =>
       columns.map(col => {
         const val = typeof col.accessor === 'function' ? col.accessor(row) : row[col.accessor];
-        return val !== undefined && val !== null ? val : 'Not Provided';
+        return sanitizeSpreadsheetCell(val);
       })
     )
   ];

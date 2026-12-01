@@ -6,9 +6,8 @@
  * Provides a single source of truth for:
  * 1. Semester eligibility calculations
  * 2. CGPA display formatting (strictly numeric or "Not Provided", NEVER "Pending")
- * 3. Update status determination (Submitted, Pending Submission, No Active Request, Not Eligible)
+ * 3. Submission status determination (Submitted, Pending Submission, Not Yet Eligible)
  * 4. Latest CGPA and latest completed semester calculation
- * 5. Campaign submission matching across Student and HOD portals
  */
 
 import {
@@ -109,9 +108,9 @@ export const getSemesterCgpaDisplay = (student, semNumber) => {
 
   const record = findStudentSemesterRecord(student, semNumber);
   const rawCgpa = record?.cgpa ?? record?.cumulative_cgpa;
-  const numCgpa = rawCgpa !== null && rawCgpa !== undefined && rawCgpa !== '' ? Number(rawCgpa) : null;
+  const numCgpa = rawCgpa !== null && rawCgpa !== undefined && String(rawCgpa).trim() !== '' ? Number(rawCgpa) : null;
 
-  if (numCgpa !== null && !isNaN(numCgpa) && numCgpa > 0) {
+  if (numCgpa !== null && !isNaN(numCgpa) && numCgpa >= 0) {
     return {
       display: numCgpa.toFixed(2),
       isEligible: true,
@@ -129,31 +128,29 @@ export const getSemesterCgpaDisplay = (student, semNumber) => {
 };
 
 /**
- * Determines semester update status based on:
+ * Determines direct semester submission status based on:
  * 1. Semester eligibility (maxCompletedSem)
- * 2. Saved CGPA existence in database
- * 3. Active matching campaign availability
+ * 2. Saved CGPA existence in aiml_semester_records
  *
  * Return values:
- * - "Submitted": Matching CGPA exists and campaign assignment is submitted / record saved
- * - "Pending Submission": Active matching campaign exists, but required CGPA not yet saved
- * - "No Active Request": Eligible semester, but no applicable active campaign exists
- * - "Not Eligible": Semester is ongoing or in the future
+ * - "Submitted": Valid CGPA record exists in aiml_semester_records
+ * - "Pending Submission": Semester is eligible & completed, but no CGPA record exists yet
+ * - "Not Yet Eligible": Semester is ongoing or in the future
  */
-export const getSemesterUpdateStatus = (student, semNumber, campaigns = []) => {
+export const getSemesterUpdateStatus = (student, semNumber) => {
   const maxCompletedSem = getStudentMaxCompletedSem(student);
   const isEligible = maxCompletedSem > 0 && semNumber <= maxCompletedSem;
 
   if (!isEligible) {
     return {
-      status: 'Not Eligible',
+      status: 'Not Yet Eligible',
       badgeClass: 'bg-slate-100 text-slate-500 border-slate-200'
     };
   }
 
   const record = findStudentSemesterRecord(student, semNumber);
   const rawCgpa = record?.cgpa ?? record?.cumulative_cgpa;
-  const hasCgpa = rawCgpa !== null && rawCgpa !== undefined && rawCgpa !== '' && !isNaN(Number(rawCgpa)) && Number(rawCgpa) > 0;
+  const hasCgpa = rawCgpa !== null && rawCgpa !== undefined && String(rawCgpa).trim() !== '' && !isNaN(Number(rawCgpa)) && Number(rawCgpa) >= 0;
 
   if (hasCgpa) {
     return {
@@ -162,33 +159,9 @@ export const getSemesterUpdateStatus = (student, semNumber, campaigns = []) => {
     };
   }
 
-  // Check if an active matching campaign exists for this semester
-  const studentYearNum = student.currentYear ?? student.current_year ?? parseInt(String(student.year || '').replace(/\D/g, ''), 10);
-  const hasActiveCampaign = campaigns.some((c) => {
-    const isActive = c.is_active ?? c.isActive ?? (c.status === 'Active');
-    if (!isActive) return false;
-
-    const cSem = c.target_semester ?? c.targetSemNum ?? parseSemesterNumber(c.targetSemester);
-    if (cSem !== semNumber) return false;
-
-    if (c.target_year || c.targetYearNum || c.targetYear) {
-      const cYear = c.target_year ?? c.targetYearNum ?? parseInt(String(c.targetYear).replace(/\D/g, ''), 10);
-      if (studentYearNum && cYear && cYear !== studentYearNum) return false;
-    }
-
-    return true;
-  });
-
-  if (hasActiveCampaign) {
-    return {
-      status: 'Pending Submission',
-      badgeClass: 'bg-amber-50 text-amber-800 border-amber-300 font-bold'
-    };
-  }
-
   return {
-    status: 'No Active Request',
-    badgeClass: 'bg-slate-100 text-slate-600 border-slate-200 font-medium'
+    status: 'Pending Submission',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-300 font-bold'
   };
 };
 
@@ -219,14 +192,14 @@ export const getStudentLatestAcademics = (student) => {
     .map((r) => {
       const semNum = r.semesterNumber ?? r.semNumber ?? r.semester_number ?? parseSemesterNumber(r.term);
       const rawCgpa = r.cgpa ?? r.cumulative_cgpa;
-      const numCgpa = rawCgpa !== null && rawCgpa !== undefined && rawCgpa !== '' ? Number(rawCgpa) : null;
+      const numCgpa = rawCgpa !== null && rawCgpa !== undefined && String(rawCgpa).trim() !== '' ? Number(rawCgpa) : null;
       return {
         semNum,
         cgpa: numCgpa,
         updatedAt: r.updated_at || r.updatedAt || r.submitted_at || r.submittedAt || null
       };
     })
-    .filter((r) => r.semNum && r.semNum <= maxCompletedSem && r.cgpa !== null && !isNaN(r.cgpa) && r.cgpa > 0)
+    .filter((r) => r.semNum && r.semNum <= maxCompletedSem && r.cgpa !== null && !isNaN(r.cgpa) && r.cgpa >= 0)
     .sort((a, b) => a.semNum - b.semNum);
 
   if (eligibleCompletedRecords.length === 0) {

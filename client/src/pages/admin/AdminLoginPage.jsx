@@ -4,6 +4,7 @@ import { Shield, Eye, EyeOff, Lock, Mail, ArrowRight, AlertCircle, Building2 } f
 import BRANDING from '../../config/branding';
 import CollegeLogo from '../../components/CollegeLogo';
 import CollegeBrandHeader from '../../components/CollegeBrandHeader';
+import AppFooter from '../../components/AppFooter';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { THEMES } from '../../config/theme';
@@ -44,7 +45,7 @@ export default function AdminLoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#D7DCCF] flex flex-col justify-between text-[#1E231D]">
+    <div className="app-shell bg-[#D7DCCF] text-[#1E231D]">
       {/* Header */}
       <header className="bg-white/85 backdrop-blur-md border-b border-[#C1C8B7] py-2.5 sm:py-3.5 px-3 sm:px-8 shadow-sm sticky top-0 z-30">
         <div className="max-w-6xl mx-auto">
@@ -151,11 +152,7 @@ export default function AdminLoginPage() {
       </main>
 
       {/* Footer */}
-      <footer className="py-4 text-center text-xs text-slate-600">
-        <p>
-          &copy; {new Date().getFullYear()} {BRANDING.collegeName} &bull; {BRANDING.departmentName}
-        </p>
-      </footer>
+      <AppFooter variant="hod" transparent />
     </div>
   );
 }

@@ -425,29 +425,39 @@ export const updateStudentAcademic = async (id, currentYear, currentTerm) => {
   });
 };
 
-export const createCampaign = async (campaignData) => {
-  return request('/api/hod/campaigns', {
-    method: 'POST',
-    body: JSON.stringify(campaignData)
-  });
+export const fetchHodSemesterTracking = async (filters = {}) => {
+  const params = new URLSearchParams();
+  if (filters.semesterNumber !== undefined && filters.semesterNumber !== null) {
+    params.append('semesterNumber', String(filters.semesterNumber));
+  }
+  if (filters.year && filters.year !== 'All') params.append('year', String(filters.year));
+  if (filters.batch && filters.batch !== 'All') params.append('batch', String(filters.batch));
+  if (filters.term && filters.term !== 'All') params.append('term', String(filters.term));
+  if (filters.location && filters.location !== 'All') params.append('location', String(filters.location));
+  if (filters.backlogStatus && filters.backlogStatus !== 'All') params.append('backlogStatus', String(filters.backlogStatus));
+  if (filters.profileCompletion && filters.profileCompletion !== 'All') params.append('profileCompletion', String(filters.profileCompletion));
+  if (filters.search && filters.search.trim()) params.append('search', filters.search.trim());
+  if (filters.page) params.append('page', String(filters.page));
+  if (filters.pageSize) params.append('pageSize', String(filters.pageSize));
+  const query = params.toString() ? `?${params.toString()}` : '';
+  return request(`/api/hod/semester-tracking${query}`, { method: 'GET' });
 };
 
-export const fetchCampaigns = async () => {
-  const res = await request('/api/hod/campaigns', { method: 'GET' });
-  if (res.success || (!res.fallback && res.status !== 404 && res.status !== 405)) {
-    return res;
+export const fetchHodSemesterTrackingExport = async (filters = {}) => {
+  const params = new URLSearchParams();
+  if (filters.semesterNumber !== undefined && filters.semesterNumber !== null) {
+    params.append('semesterNumber', String(filters.semesterNumber));
   }
-
-  try {
-    const { data, error } = await supabase
-      .from('aiml_update_campaigns')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (error) return { success: false, error: error.message };
-    return { success: true, campaigns: data || [] };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
+  if (filters.year && filters.year !== 'All') params.append('year', String(filters.year));
+  if (filters.batch && filters.batch !== 'All') params.append('batch', String(filters.batch));
+  if (filters.term && filters.term !== 'All') params.append('term', String(filters.term));
+  if (filters.location && filters.location !== 'All') params.append('location', String(filters.location));
+  if (filters.backlogStatus && filters.backlogStatus !== 'All') params.append('backlogStatus', String(filters.backlogStatus));
+  if (filters.profileCompletion && filters.profileCompletion !== 'All') params.append('profileCompletion', String(filters.profileCompletion));
+  if (filters.search && filters.search.trim()) params.append('search', filters.search.trim());
+  if (filters.bucket) params.append('bucket', String(filters.bucket));
+  const query = params.toString() ? `?${params.toString()}` : '';
+  return request(`/api/hod/semester-tracking/export${query}`, { method: 'GET' });
 };
 
 export const fetchAnalytics = async () => {

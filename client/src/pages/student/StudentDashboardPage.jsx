@@ -28,10 +28,16 @@ import {
 } from 'lucide-react';
 import BRANDING from '../../config/branding';
 import CollegeLogo from '../../components/CollegeLogo';
+import AppFooter from '../../components/AppFooter';
 import { useAuth } from '../../context/AuthContext';
-import { getMaxCompletedSemForTerm, ALL_SEMESTER_TERMS, getTermsForYear, YEAR_ALLOWED_TERMS } from '../../data/mockData';
-import { getBatchLabel, getAcademicYearDisplay, getMaxCompletedSemesters } from '../../utils/academicYearMapping';
-import { getStudentLatestAcademics } from '../../utils/academicStatusUtils';
+import { getMaxCompletedSemForTerm, ALL_SEMESTER_TERMS } from '../../data/mockData';
+import { getBatchLabel, getMaxCompletedSemesters } from '../../utils/academicYearMapping';
+import {
+  ALL_SEMESTER_CONFIG,
+  getSemesterCgpaDisplay,
+  getSemesterUpdateStatus,
+  getStudentLatestAcademics
+} from '../../utils/academicStatusUtils';
 import { useTheme } from '../../context/ThemeContext';
 import { THEMES } from '../../config/theme';
 import StudentChangePasswordView from '../../components/StudentChangePasswordView';
@@ -50,15 +56,13 @@ export default function StudentDashboardPage() {
     updateStudentProfile,
     uploadStudentPhoto,
     updateStudentAcademicDetails,
-    updateRequests,
-    isStudentSubmittedForRequest,
     changeStudentPassword,
     completeStudentOnboarding
   } = useAuth();
 
-  // Student Navigation strictly limited to the 4 required sections:
-  // 1. My Dashboard | 2. My Portfolio | 3. Academic Details | 4. Update Requests
-  const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'profile' | 'academics' | 'requests'
+  // Student Navigation strictly limited to the 4 core sections:
+  // 1. My Dashboard | 2. My Portfolio | 3. Academic Details | 4. Submission Status
+  const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'profile' | 'academics' | 'status'
 
   // Structured toast feedback: { text: string, type: 'success' | 'error' } | null
   const [toastMessage, setToastMessage] = useState(null);
@@ -120,7 +124,7 @@ export default function StudentDashboardPage() {
     // Validate mime type: JPEG and PNG strictly required
     if (!['image/jpeg', 'image/png'].includes(file.type)) {
       setToastMessage({
-        text: 'Invalid file format. Only JPEG and PNG images are supported by storage.',
+        text: 'Invalid file format. Only JPEG and PNG images are supported.',
         type: 'error'
       });
       return;
@@ -145,21 +149,21 @@ export default function StudentDashboardPage() {
       if (res?.success && res.signedUrl) {
         setPhotoPreview(res.signedUrl);
         setToastMessage({
-          text: 'Profile photo uploaded and saved successfully to secure storage!',
+          text: 'Profile photo uploaded and saved successfully.',
           type: 'success'
         });
         setTimeout(() => setToastMessage(null), 4000);
       } else {
         setPhotoPreview(activeStudent?.profilePhoto || null);
         setToastMessage({
-          text: res?.error || 'Failed to upload photo to secure storage.',
+          text: res?.error || 'Failed to upload photo. Please try again.',
           type: 'error'
         });
       }
     } catch (err) {
       setPhotoPreview(activeStudent?.profilePhoto || null);
       setToastMessage({
-        text: err?.message || 'Error occurred during photo upload.',
+        text: 'Error occurred during photo upload. Please try again.',
         type: 'error'
       });
     } finally {
@@ -424,19 +428,40 @@ export default function StudentDashboardPage() {
   };
 
   // ==========================================
-  // SECTION 5: YEAR-SPECIFIC REQUESTS FILTERING
-  // Requests appear ONLY for the selected eligible year!
+  // SECTION 4: DIRECT SEMESTER SUBMISSION STATUS
+  // Computed directly from student's saved CGPA records & standing (zero campaign dependency)
   // ==========================================
-  const targetedRequests = useMemo(() => {
-    if (!activeStudent?.year) return [];
-    return updateRequests.filter((r) => r.targetYear === activeStudent.year);
-  }, [updateRequests, activeStudent?.year]);
+  const semesterStatusList = useMemo(() => {
+    if (!activeStudent) return [];
+    return ALL_SEMESTER_CONFIG.map((cfg) => {
+      const cgpaInfo = getSemesterCgpaDisplay(activeStudent, cfg.semNumber);
+      const statusInfo = getSemesterUpdateStatus(activeStudent, cfg.semNumber);
+      const isOngoing = cfg.semNumber === maxCompletedSem + 1;
+      const savedRec = (activeStudent.semesterRecords || []).find(
+        (r) => (r.semNumber === cfg.semNumber || r.semesterNumber === cfg.semNumber)
+      );
+      return {
+        ...cfg,
+        cgpaDisplay: cgpaInfo.display,
+        numericCgpa: cgpaInfo.numericCgpa,
+        isEligible: cgpaInfo.isEligible,
+        isOngoing,
+        status: isOngoing ? 'Ongoing (Current)' : statusInfo.status,
+        badgeClass: isOngoing
+          ? 'bg-blue-100 text-blue-800 border-blue-200 font-bold'
+          : statusInfo.badgeClass,
+        updatedAt: savedRec?.submittedAt || savedRec?.updated_at || null
+      };
+    });
+  }, [activeStudent, maxCompletedSem]);
 
-  // Count only genuinely PENDING requests for the currently logged-in student
-  const pendingRequestsCount = useMemo(() => {
-    if (!activeStudent) return 0;
-    return targetedRequests.filter((r) => !isStudentSubmittedForRequest(activeStudent, r)).length;
-  }, [targetedRequests, activeStudent, isStudentSubmittedForRequest]);
+  const pendingEligibleSemesters = useMemo(() => {
+    return semesterStatusList.filter((item) => item.isEligible && item.status === 'Pending Submission');
+  }, [semesterStatusList]);
+
+  const submittedEligibleCount = useMemo(() => {
+    return semesterStatusList.filter((item) => item.isEligible && item.status === 'Submitted').length;
+  }, [semesterStatusList]);
 
   const latestAcademics = useMemo(() => {
     return activeStudent ? getStudentLatestAcademics(activeStudent) : {};
@@ -450,7 +475,7 @@ export default function StudentDashboardPage() {
   // Loading state when activeStudent is resolving
   if (!activeStudent) {
     return (
-      <div className="min-h-screen bg-[#E8E0CF] flex items-center justify-center p-4">
+      <div className="app-shell bg-[#E8E0CF] flex items-center justify-center p-4">
         <div className="flex flex-col items-center gap-3">
           <div className="w-10 h-10 border-4 border-[#3D0C1A] border-t-transparent rounded-full animate-spin" />
           <p className="text-sm font-semibold text-[#3D0C1A]">Loading student workspace...</p>
@@ -499,7 +524,7 @@ export default function StudentDashboardPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#E8E0CF] text-[#1F2926] flex flex-col font-sans antialiased pb-12 md:pb-0 w-full max-w-full overflow-x-hidden">
+    <div className="app-shell bg-[#E8E0CF] text-[#1F2926] font-sans antialiased">
       {/* ============================================================== */}
       {/* MOBILE FLOATING GLASSMORPHISM PILL NAVIGATION (md:hidden)      */}
       {/* ============================================================== */}
@@ -567,20 +592,20 @@ export default function StudentDashboardPage() {
             )}
           </button>
 
-          {/* 4. Update Requests */}
+          {/* 4. Submission Status */}
           <button
             type="button"
-            onClick={() => setActiveTab('requests')}
-            aria-label="Update Requests"
-            title="Update Requests"
+            onClick={() => setActiveTab('status')}
+            aria-label="Submission Status"
+            title="Submission Status"
             className={`p-2 rounded-full transition-all cursor-pointer flex items-center justify-center relative ${
-              activeTab === 'requests'
+              activeTab === 'status'
                 ? 'bg-[#5E8881] text-white shadow-sm ring-1 ring-[#E8213A]'
                 : 'text-slate-600 hover:text-slate-900 active:scale-95'
             }`}
           >
             <Clock className="w-4 h-4" />
-            {pendingRequestsCount > 0 && (
+            {pendingEligibleSemesters.length > 0 && (
               <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#E8213A] ring-1 ring-white"></span>
             )}
           </button>
@@ -697,21 +722,21 @@ export default function StudentDashboardPage() {
               )}
             </button>
 
-            {/* 4. Update Requests */}
+            {/* 4. Submission Status */}
             <button
               type="button"
-              onClick={() => setActiveTab('requests')}
+              onClick={() => setActiveTab('status')}
               className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-                activeTab === 'requests'
+                activeTab === 'status'
                   ? 'border-[#E8213A] text-white'
                   : 'border-transparent text-white/75 hover:text-white'
               }`}
             >
               <Clock className="w-3.5 h-3.5 text-white" />
-              <span>4. Update Requests</span>
-              {pendingRequestsCount > 0 && (
+              <span>4. Submission Status</span>
+              {pendingEligibleSemesters.length > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[#E8213A] text-white font-bold">
-                  {pendingRequestsCount}
+                  {pendingEligibleSemesters.length}
                 </span>
               )}
             </button>
@@ -852,52 +877,53 @@ export default function StudentDashboardPage() {
               </div>
             </div>
 
-            {/* Targeted Update Requests Alert Banner */}
-            {targetedRequests.map((req) => {
-              const isSubmitted = isStudentSubmittedForRequest(activeStudent, req);
-              return (
-                <div
-                  key={req.id}
-                  className={`p-5 rounded-3xl border shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                    isSubmitted
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
-                      : 'bg-white border-[#E8213A]/50 text-slate-900'
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 mt-0.5 ${
-                      isSubmitted ? 'bg-emerald-600 text-white' : 'bg-[#E8213A] text-white shadow-md shadow-[#E8213A]/20'
-                    }`}>
-                      {isSubmitted ? <CheckCircle2 className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm">{req.title}</span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          isSubmitted ? 'bg-emerald-200 text-emerald-900' : 'bg-[#E8213A]/15 text-[#E8213A]'
-                        }`}>
-                          {isSubmitted ? 'Submitted' : 'Pending Response'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-600 mt-1">
-                        {req.instructions} (Target: {req.targetYear} &bull; Semester {req.targetSemester})
-                      </p>
-                    </div>
+            {/* Direct Eligible Semester Submission Reminder (No Campaign Dependency) */}
+            {pendingEligibleSemesters.length > 0 ? (
+              <div className="p-5 rounded-3xl border border-[#E8213A]/40 bg-white shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#E8213A] text-white shadow-md shadow-[#E8213A]/20 flex items-center justify-center flex-shrink-0 mt-0.5">
+                    <AlertCircle className="w-5 h-5" />
                   </div>
-
-                  {!isSubmitted && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('academics')}
-                      className="px-4 py-2 rounded-xl bg-[#E8213A] hover:bg-[#C7152D] text-white font-bold text-xs shadow-md transition-all self-start sm:self-auto cursor-pointer flex items-center gap-1.5"
-                    >
-                      <span>Update {req.targetSemester} Marks</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-sm text-slate-900">
+                        Pending Semester CGPA Entries
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#E8213A]/15 text-[#E8213A]">
+                        {pendingEligibleSemesters.length} Eligible Semester{pendingEligibleSemesters.length > 1 ? 's' : ''} Pending
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Please enter your verified CGPA for completed semester{pendingEligibleSemesters.length > 1 ? 's' : ''}:{' '}
+                      <strong>{pendingEligibleSemesters.map((s) => `Term ${s.term}`).join(', ')}</strong>.
+                    </p>
+                  </div>
                 </div>
-              );
-            })}
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('academics')}
+                  className="px-4 py-2 rounded-xl bg-[#E8213A] hover:bg-[#C7152D] text-white font-bold text-xs shadow-md transition-all self-start sm:self-auto cursor-pointer flex items-center gap-1.5 shrink-0"
+                >
+                  <span>Enter Semester CGPA</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : maxCompletedSem > 0 && (
+              <div className="p-4 rounded-3xl border border-emerald-300 bg-emerald-50 text-emerald-950 shadow-sm flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center flex-shrink-0">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="font-bold text-xs sm:text-sm block">
+                    All Eligible Semester CGPAs Submitted
+                  </span>
+                  <span className="text-[11px] text-emerald-800">
+                    Your academic records up to Semester {maxCompletedSem} are recorded and synchronized with the department.
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -928,7 +954,7 @@ export default function StudentDashboardPage() {
               {/* Profile Photo Picker & Preview */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-2">
-                  Profile Photo (Upload &amp; Permanent Storage)
+                  Profile Photo
                 </label>
                 <div className="flex flex-col sm:flex-row sm:items-center gap-5">
                   <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden bg-slate-100 border-2 border-[#7FA8A1] shadow-sm flex items-center justify-center text-slate-400 font-bold shrink-0 relative">
@@ -971,7 +997,7 @@ export default function StudentDashboardPage() {
                       />
                     </label>
                     <p className="text-[11px] text-slate-500">
-                      Supports PNG and JPEG (Max 1MB). Uploads permanently to private bucket <code className="text-[10px] bg-slate-100 px-1 py-0.5 rounded text-slate-700">aiml-student-photos</code>.
+                      Supports PNG and JPEG (Max 1MB). Your profile photo is securely stored.
                     </p>
                   </div>
                 </div>
@@ -1481,95 +1507,114 @@ export default function StudentDashboardPage() {
         )}
 
         {/* ============================================================== */}
-        {/* TAB 4: UPDATE REQUESTS                                         */}
+        {/* TAB 4: DIRECT SEMESTER SUBMISSION STATUS                       */}
         {/* ============================================================== */}
-        {activeTab === 'requests' && (
-          <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#D4CAB4] shadow-sm space-y-6">
-            <div>
-              <h3 className="text-base sm:text-lg font-bold text-slate-900">
-                Department Academic Update Requests
-              </h3>
-              <p className="text-xs text-slate-500">
-                Active requests created by the HOD specifically for your academic year ({activeStudent.year}).
-              </p>
-            </div>
-
-            {targetedRequests.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-slate-50 border border-slate-200 text-center">
-                <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto mb-2" />
-                <h4 className="font-bold text-slate-800 text-sm">No Pending Requests</h4>
-                <p className="text-xs text-slate-500 mt-1">
-                  There are currently no active update requests targeting {activeStudent.year} students.
+        {activeTab === 'status' && (
+          <div className="bg-white rounded-3xl p-5 sm:p-8 border border-[#D4CAB4] shadow-sm space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div>
+                <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                  Semester Submission Status
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Real-time status of your B.Tech semester CGPA records based on your academic standing ({activeStudent.term}).
                 </p>
               </div>
-            ) : (
-              <div className="space-y-4">
-                {targetedRequests.map((req) => {
-                  const isSubmitted = isStudentSubmittedForRequest(activeStudent, req);
-                  const matchingRecord = (activeStudent.semesterRecords || []).find((r) => r.term === req.targetSemester);
+              <button
+                type="button"
+                onClick={() => setActiveTab('academics')}
+                className="px-4 py-2 rounded-xl bg-[#5E8881] hover:bg-[#4A6F68] text-white font-bold text-xs shadow-sm transition-all cursor-pointer inline-flex items-center gap-1.5 self-start sm:self-auto"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Update Academic Details</span>
+              </button>
+            </div>
 
-                  return (
-                    <div
-                      key={req.id}
-                      className={`p-5 rounded-2xl border ${
-                        isSubmitted
-                          ? 'bg-emerald-50 border-emerald-300'
-                          : 'bg-amber-50 border-amber-300'
-                      }`}
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h4 className="font-bold text-sm text-slate-900">{req.title}</h4>
-                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                              isSubmitted ? 'bg-emerald-200 text-emerald-900' : 'bg-amber-200 text-amber-900'
-                            }`}>
-                              {isSubmitted ? 'Submitted & Confirmed' : 'Submission Pending'}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-600 mt-1">
-                            {req.instructions}
-                          </p>
-                          <div className="mt-2 flex items-center gap-4 text-[11px] text-slate-500">
-                            <span>Target: {req.targetYear} &bull; Semester {req.targetSemester}</span>
-                            <span>Deadline: {req.deadline}</span>
-                          </div>
-                        </div>
-
-                        <div>
-                          {isSubmitted ? (
-                            <div className="text-right text-xs">
-                              <span className="font-bold text-emerald-800 block">
-                                CGPA: {matchingRecord?.cgpa?.toFixed(2)}
-                              </span>
-                              <span className="text-[10px] text-emerald-600">Record Satisfies Request</span>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('academics')}
-                              className="px-4 py-2 rounded-xl bg-[#E8213A] hover:bg-[#C7152D] text-white font-bold text-xs shadow-md transition-all cursor-pointer"
-                            >
-                              Update {req.targetSemester} Now
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
+            {/* Summary Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                <span className="text-slate-500 font-bold block text-[11px]">Eligible Completed</span>
+                <span className="text-xl font-black text-slate-900 mt-0.5 block">{maxCompletedSem}</span>
               </div>
-            )}
+              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
+                <span className="text-emerald-700 font-bold block text-[11px]">Submitted</span>
+                <span className="text-xl font-black text-emerald-800 mt-0.5 block">{submittedEligibleCount}</span>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
+                <span className="text-amber-700 font-bold block text-[11px]">Pending Entry</span>
+                <span className="text-xl font-black text-amber-800 mt-0.5 block">{pendingEligibleSemesters.length}</span>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                <span className="text-slate-500 font-bold block text-[11px]">Latest CGPA</span>
+                <span className="text-xl font-black text-[#5E8881] mt-0.5 block">
+                  {latestAcademics.displayCgpa || 'Not Provided'}
+                </span>
+              </div>
+            </div>
+
+            {/* Semester-by-Semester Status List */}
+            <div className="space-y-3">
+              {semesterStatusList.map((item) => (
+                <div
+                  key={item.semNumber}
+                  className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    !item.isEligible
+                      ? 'bg-slate-50/70 border-slate-200/80 opacity-80'
+                      : item.status === 'Submitted'
+                      ? 'bg-emerald-50/40 border-emerald-200'
+                      : 'bg-amber-50/50 border-amber-300'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="font-bold text-xs sm:text-sm text-slate-900">{item.title}</h4>
+                      <span className="px-2 py-0.5 rounded bg-white border border-slate-200 font-mono text-[10px] font-bold text-[#5E8881]">
+                        Term {item.term}
+                      </span>
+                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] border ${item.badgeClass}`}>
+                        {item.status}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600">
+                      {!item.isEligible
+                        ? item.isOngoing
+                          ? 'Currently ongoing semester — CGPA entry unlocks upon semester completion.'
+                          : 'Upcoming semester — not yet eligible for submission.'
+                        : item.status === 'Submitted'
+                        ? `Recorded CGPA: ${item.cgpaDisplay}${item.updatedAt ? ` • Last updated ${new Date(item.updatedAt).toLocaleDateString('en-IN')}` : ''}`
+                        : 'Eligible completed semester — please submit your verified CGPA.'}
+                    </p>
+                  </div>
+
+                  {item.isEligible && (
+                    <div className="flex items-center gap-3 self-start sm:self-auto">
+                      {item.status === 'Submitted' && (
+                        <span className="px-3 py-1 rounded-xl bg-emerald-100 text-emerald-900 font-mono font-extrabold text-xs">
+                          CGPA: {item.cgpaDisplay}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('academics')}
+                        className={`px-3.5 py-2 rounded-xl font-bold text-xs transition-all cursor-pointer ${
+                          item.status === 'Submitted'
+                            ? 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-50'
+                            : 'bg-[#E8213A] hover:bg-[#C7152D] text-white shadow-sm'
+                        }`}
+                      >
+                        {item.status === 'Submitted' ? 'Edit CGPA' : 'Enter CGPA'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </main>
 
       {/* Footer */}
-      <footer className="bg-white border-t border-[#D4CAB4] py-4 text-center text-xs text-slate-600">
-        <p>
-          &copy; {new Date().getFullYear()} {BRANDING.collegeName} &bull; {BRANDING.departmentName} &bull; Student Academic Portal
-        </p>
-      </footer>
+      <AppFooter variant="student" portalLabel="Student Academic Portal" />
     </div>
   );
 }

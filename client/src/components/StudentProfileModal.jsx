@@ -23,11 +23,11 @@ import {
 } from 'lucide-react';
 import {
   ALL_SEMESTER_CONFIG,
-  getStudentMaxCompletedSem,
   getSemesterCgpaDisplay,
   getSemesterUpdateStatus,
   getStudentLatestAcademics
 } from '../utils/academicStatusUtils';
+import { getBatchLabel, normalizeAcademicYear } from '../utils/academicYearMapping';
 
 /**
  * StudentProfileModal
@@ -42,8 +42,6 @@ export default function StudentProfileModal({
   isOpen, 
   onClose, 
   latestAcademics,
-  campaigns = [],
-  updateRequests = [],
   onResetPassword,
   onToggleStatus,
   onDeleteStudent
@@ -68,13 +66,13 @@ export default function StudentProfileModal({
   if (!isOpen || !student) return null;
 
   const isPending = student.onboardingStatus === 'Profile Pending';
-  const allCampaigns = (updateRequests && updateRequests.length > 0) ? updateRequests : campaigns;
+  const currentYearNum = normalizeAcademicYear(student.currentYear ?? student.current_year ?? student.year);
   const effectiveLatest = latestAcademics || getStudentLatestAcademics(student);
 
   // Determine semester records status using centralized consistency utility
   const semesterTableData = ALL_SEMESTER_CONFIG.map((item) => {
     const cgpaInfo = getSemesterCgpaDisplay(student, item.semNumber);
-    const statusInfo = getSemesterUpdateStatus(student, item.semNumber, allCampaigns);
+    const statusInfo = getSemesterUpdateStatus(student, item.semNumber);
 
     return {
       term: item.term,
@@ -189,7 +187,7 @@ export default function StudentProfileModal({
                       className="w-full h-full object-cover" 
                     />
                   ) : (
-                    <span>{student.name.substring(0, 2).toUpperCase()}</span>
+                    <span>{(student.name || student.registerNumber || 'ST').substring(0, 2).toUpperCase()}</span>
                   )}
                 </div>
                 <div className="absolute -bottom-2 -right-2 px-2 py-0.5 rounded-md bg-[#FF6B1A] text-white font-mono font-bold text-[10px] shadow-xs">

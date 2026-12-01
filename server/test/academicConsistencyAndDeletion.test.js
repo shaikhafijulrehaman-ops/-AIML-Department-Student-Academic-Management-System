@@ -59,34 +59,25 @@ describe('Academic Status & CGPA Consistency Suite', () => {
     assert.equal(sem5.isEligible, false);
   });
 
-  test('3. Update Status: Uses Submitted, Pending Submission, No Active Request, Not Eligible', () => {
-    const campaigns = [
-      {
-        id: 'camp-sem-4',
-        target_year: 3,
-        target_semester: 4,
-        is_active: true
-      }
-    ];
-
+  test('3. Submission Status: Uses Submitted, Pending Submission, and Not Yet Eligible without requiring campaigns', () => {
     // Sem 3: Has CGPA -> Submitted
-    const statusSem3 = getSemesterUpdateStatus(studentWithRecords, 3, campaigns);
+    const statusSem3 = getSemesterUpdateStatus(studentWithRecords, 3);
     assert.equal(statusSem3.status, 'Submitted');
     assert.ok(statusSem3.badgeClass.includes('bg-emerald-50'));
 
-    // Sem 4: Eligible, active campaign exists, no CGPA -> Pending Submission
-    const statusSem4 = getSemesterUpdateStatus(studentWithRecords, 4, campaigns);
+    // Sem 4: Eligible, no CGPA -> Pending Submission
+    const statusSem4 = getSemesterUpdateStatus(studentWithRecords, 4);
     assert.equal(statusSem4.status, 'Pending Submission');
     assert.ok(statusSem4.badgeClass.includes('bg-amber-50'));
 
-    // Sem 2 for student with no records and no campaigns -> No Active Request
-    const statusSem2NoCamp = getSemesterUpdateStatus(studentWithNoRecords, 2, []);
-    assert.equal(statusSem2NoCamp.status, 'No Active Request');
-    assert.ok(statusSem2NoCamp.badgeClass.includes('bg-slate-100'));
+    // Sem 2 for student with no records -> Pending Submission
+    const statusSem2NoRec = getSemesterUpdateStatus(studentWithNoRecords, 2);
+    assert.equal(statusSem2NoRec.status, 'Pending Submission');
+    assert.ok(statusSem2NoRec.badgeClass.includes('bg-amber-50'));
 
-    // Sem 5: Ineligible -> Not Eligible
-    const statusSem5 = getSemesterUpdateStatus(studentWithRecords, 5, campaigns);
-    assert.equal(statusSem5.status, 'Not Eligible');
+    // Sem 5: Ineligible -> Not Yet Eligible
+    const statusSem5 = getSemesterUpdateStatus(studentWithRecords, 5);
+    assert.equal(statusSem5.status, 'Not Yet Eligible');
   });
 
   test('4. Latest CGPA: Returns actual most recently saved eligible CGPA, never "Sem None"', () => {
@@ -142,29 +133,29 @@ describe('Academic Status & CGPA Consistency Suite', () => {
     assert.equal(textMissing, 'Not Provided');
   });
 
-  test('7. HOD Student Profile semester rows display actual CGPA and separate campaign status', () => {
+  test('7. HOD Student Profile semester rows display actual CGPA and direct submission status', () => {
     // Semester 1 has 8.10 CGPA
     const sem1 = getSemesterCgpaDisplay(studentWithRecords, 1);
-    const status1 = getSemesterUpdateStatus(studentWithRecords, 1, []);
+    const status1 = getSemesterUpdateStatus(studentWithRecords, 1);
     assert.equal(sem1.display, '8.10');
     assert.equal(status1.status, 'Submitted');
 
     // Semester 2 has 8.42 CGPA
     const sem2 = getSemesterCgpaDisplay(studentWithRecords, 2);
-    const status2 = getSemesterUpdateStatus(studentWithRecords, 2, []);
+    const status2 = getSemesterUpdateStatus(studentWithRecords, 2);
     assert.equal(sem2.display, '8.42');
     assert.equal(status2.status, 'Submitted');
 
-    // Semester 4 has no CGPA and no campaign
+    // Semester 4 is eligible, has no CGPA -> Pending Submission (never No Active Request)
     const sem4 = getSemesterCgpaDisplay(studentWithRecords, 4);
-    const status4 = getSemesterUpdateStatus(studentWithRecords, 4, []);
+    const status4 = getSemesterUpdateStatus(studentWithRecords, 4);
     assert.equal(sem4.display, 'Not Provided');
-    assert.equal(status4.status, 'No Active Request');
+    assert.equal(status4.status, 'Pending Submission');
 
     // Semester 5 is not completed (Year 3 Term 1 student max completed is 4)
     const sem5 = getSemesterCgpaDisplay(studentWithRecords, 5);
-    const status5 = getSemesterUpdateStatus(studentWithRecords, 5, []);
+    const status5 = getSemesterUpdateStatus(studentWithRecords, 5);
     assert.equal(sem5.display, '—');
-    assert.equal(status5.status, 'Not Eligible');
+    assert.equal(status5.status, 'Not Yet Eligible');
   });
 });

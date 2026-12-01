@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, Key, AlertCircle, Eye, EyeOff, ShieldCheck, ArrowRight, Loader2 } from 'lucide-react';
 import CollegeLogo from './CollegeLogo';
+import AppFooter from './AppFooter';
 import BRANDING from '../config/branding';
 
 /**
@@ -58,7 +59,8 @@ export default function StudentChangePasswordView({ student, onPasswordChanged, 
   };
 
   return (
-    <div className="min-h-screen bg-[#E8E0CF] text-[#1F2926] flex flex-col justify-between p-4 sm:p-6">
+    <div className="app-shell bg-[#E8E0CF] text-[#1F2926]">
+      <div className="flex-1 flex flex-col justify-between p-4 sm:p-6">
       {/* Header */}
       <header className="max-w-md mx-auto w-full flex items-center justify-between pb-4">
         <div className="flex items-center gap-2.5">
@@ -201,11 +203,11 @@ export default function StudentChangePasswordView({ student, onPasswordChanged, 
           </button>
         </form>
       </main>
+      <div />
+      </div>
 
       {/* Footer */}
-      <footer className="text-center text-[11px] text-slate-500 py-4">
-        &copy; {new Date().getFullYear()} {BRANDING.collegeName} &bull; {BRANDING.departmentName}
-      </footer>
+      <AppFooter variant="student" transparent />
     </div>
   );
 }

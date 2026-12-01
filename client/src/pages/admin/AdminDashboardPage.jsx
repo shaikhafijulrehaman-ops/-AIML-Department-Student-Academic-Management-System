@@ -40,11 +40,12 @@ import {
 } from 'lucide-react';
 import BRANDING from '../../config/branding';
 import CollegeLogo from '../../components/CollegeLogo';
+import AppFooter from '../../components/AppFooter';
 import StudentProfileModal from '../../components/StudentProfileModal';
 import CreateStudentModal from '../../components/CreateStudentModal';
+import SemesterTrackingView from '../../components/SemesterTrackingView';
 import ErrorBoundary from '../../components/ErrorBoundary';
 import { useAuth } from '../../context/AuthContext';
-import { ALL_SEMESTER_TERMS, getTermsForYear, YEAR_ALLOWED_TERMS } from '../../data/mockData';
 import { getStudentLatestAcademics } from '../../utils/academicStatusUtils';
 import { ACADEMIC_YEAR_TO_BATCH, getBatchLabel } from '../../utils/academicYearMapping';
 import { downloadExcelReport, downloadPdfReport, generateReportNaming } from '../../utils/reportExporter';
@@ -62,22 +63,20 @@ export default function AdminDashboardPage() {
     hodUser,
     logout,
     students,
-    updateRequests,
     createStudentAccount,
-    createYearSpecificUpdateRequest,
-    isStudentSubmittedForRequest,
+    fetchSemesterTracking,
+    exportSemesterTracking,
     resetStudentPassword,
     updateStudentStatus,
     deleteStudentAccount
   } = useAuth();
 
   // Navigation tab strictly limited to the 4 required sections:
-  // 1. Overview | 2. Student Directory | 3. Update Tracking | 4. Academic Analytics
+  // 1. Overview | 2. Student Directory | 3. Semester Tracking | 4. Academic Analytics
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'directory' | 'tracking' | 'analytics'
 
   // Mobile dedicated states
   const [isMobileFilterOpen, setIsMobileFilterOpen] = useState(false);
-  const [mobileTrackingTab, setMobileTrackingTab] = useState('pending'); // 'pending' | 'submitted'
 
   // ==========================================
   // SECTION 2: STUDENT DIRECTORY STATE
@@ -361,87 +360,16 @@ export default function AdminDashboardPage() {
   }, [students, searchRegNo, searchName, appliedFilters]);
 
   // ==========================================
-  // SECTION 3: UPDATE TRACKING STATE
+  // SECTION 3: ACADEMIC RECORDS OVERVIEW METRIC
   // ==========================================
-  const [selectedRequestId, setSelectedRequestId] = useState(() => {
-    return updateRequests[0]?.id || '';
-  });
-
-  const activeRequest = useMemo(() => {
-    return updateRequests.find((r) => r.id === selectedRequestId) || updateRequests[0] || null;
-  }, [updateRequests, selectedRequestId]);
-
-  // Submitted & Pending lists for the active request
-  const { submittedForActiveReq, pendingForActiveReq } = useMemo(() => {
-    if (!activeRequest) return { submittedForActiveReq: [], pendingForActiveReq: [] };
-
-    // Target only students belonging to activeRequest.targetYear
-    const cohort = students.filter((s) => s.year === activeRequest.targetYear);
-
-    const submitted = [];
-    const pending = [];
-
-    cohort.forEach((s) => {
-      const record = (s.semesterRecords || []).find((r) => r.term === activeRequest.targetSemester);
-      if (record && record.cgpa !== null && record.status === 'Updated') {
-        submitted.push({
-          ...s,
-          submittedSem: activeRequest.targetSemester,
-          submittedCgpa: record.cgpa,
-          status: 'Submitted'
-        });
-      } else {
-        pending.push({
-          ...s,
-          status: 'Pending'
-        });
-      }
-    });
-
-    return { submittedForActiveReq: submitted, pendingForActiveReq: pending };
-  }, [students, activeRequest]);
-
-  // Modal: Create Update Request
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [newTitle, setNewTitle] = useState('');
-  const [newTargetYear, setNewTargetYear] = useState('3rd Year');
-  const [newTargetSem, setNewTargetSem] = useState('3-1');
-  const [newInstructions, setNewInstructions] = useState('');
-
-  const handleTargetYearChange = (year) => {
-    setNewTargetYear(year);
-    const allowed = getTermsForYear(year);
-    // Immediately reset previously selected term if it is not valid for the newly selected year
-    if (!allowed.includes(newTargetSem)) {
-      setNewTargetSem(allowed[0] || '');
-    }
-  };
-
-  const handleCreateRequestSubmit = (e) => {
-    e.preventDefault();
-    if (!newTitle.trim()) {
-      alert('Please enter a request title.');
-      return;
-    }
-
-    const allowed = getTermsForYear(newTargetYear);
-    if (!allowed.includes(newTargetSem)) {
-      alert(`Invalid semester/term for ${newTargetYear}. Allowed terms are: ${allowed.join(', ')}`);
-      return;
-    }
-
-    const created = createYearSpecificUpdateRequest({
-      title: newTitle.trim(),
-      targetYear: newTargetYear,
-      targetSemester: newTargetSem,
-      instructions: newInstructions.trim()
-    });
-
-    setSelectedRequestId(created.id);
-    setIsCreateModalOpen(false);
-    setNewTitle('');
-    setNewInstructions('');
-  };
+  const totalSavedSemesterRecords = useMemo(() => {
+    return students.reduce((acc, s) => {
+      const validCount = (s.semesterRecords || []).filter(
+        (r) => r.cgpa !== null && r.cgpa !== undefined && !isNaN(Number(r.cgpa))
+      ).length;
+      return acc + validCount;
+    }, 0);
+  }, [students]);
 
   // ==========================================
   // SECTION 4: ACADEMIC PERFORMANCE ANALYTICS
@@ -589,61 +517,13 @@ export default function AdminDashboardPage() {
     else downloadPdfReport(params);
   };
 
-  // 3 & 4. Update Tracking Submitted / Pending
-  const submittedColumns = [
-    { header: 'Student Name', accessor: 'name' },
-    { header: 'Register Number', accessor: 'registerNumber' },
-    { header: 'Year / Term', accessor: s => `${s.year} (${s.term})` },
-    { header: 'Submitted Sem', accessor: 'submittedSem', align: 'center' },
-    { header: 'CGPA', accessor: s => s.submittedCgpa?.toFixed(2), align: 'center' },
-    { header: 'Status', accessor: 'status', align: 'center' },
-  ];
-
-  const pendingColumns = [
-    { header: 'Student Name', accessor: 'name' },
-    { header: 'Register Number', accessor: 'registerNumber' },
-    { header: 'Year / Term', accessor: s => `${s.year} (${s.term})` },
-    { header: 'Location', accessor: 'location' },
-    { header: 'Status', accessor: 'status', align: 'center' },
-  ];
-
-  const handleDownloadSubmittedTracking = (format) => {
-    if (!activeRequest) return;
-    const naming = generateReportNaming({ type: 'submitted', request: activeRequest });
-    const params = {
-      title: naming.title,
-      filename: naming.filename,
-      filtersDescription: naming.filtersDescription,
-      columns: submittedColumns,
-      data: submittedForActiveReq,
-    };
-    if (format === 'excel') downloadExcelReport(params);
-    else downloadPdfReport(params);
-  };
-
-  const handleDownloadPendingTracking = (format) => {
-    if (!activeRequest) return;
-    const naming = generateReportNaming({ type: 'pending', request: activeRequest });
-    const params = {
-      title: naming.title,
-      filename: naming.filename,
-      filtersDescription: naming.filtersDescription,
-      columns: pendingColumns,
-      data: pendingForActiveReq,
-    };
-    if (format === 'excel') downloadExcelReport(params);
-    else downloadPdfReport(params);
-  };
-
   const handleLogout = () => {
     logout();
     navigate('/admin/login');
   };
 
-  const locationOptions = ['All', 'Vijayawada', 'Guntur', 'Kanchikacherla', 'Nandigama', 'Jaggaiahpet', 'Ibrahimpatnam', 'Tiruvuru', 'Mangalagiri'];
-
   return (
-    <div className="min-h-screen bg-[#D7DCCF] text-[#1E231D] flex flex-col font-sans antialiased pb-12 md:pb-0 w-full max-w-full overflow-x-hidden">
+    <div className="app-shell bg-[#D7DCCF] text-[#1E231D] font-sans antialiased">
       {/* Top Floating Feedback Toast (Mobile & Desktop) */}
       {toastMessage && (
         <div className="fixed top-4 right-4 left-4 sm:left-auto sm:right-6 z-50 max-w-md animate-in slide-in-from-top-3">
@@ -718,12 +598,12 @@ export default function AdminDashboardPage() {
             <Users className="w-4 h-4" />
           </button>
 
-          {/* 3. Update Tracking */}
+          {/* 3. Semester Tracking */}
           <button
             type="button"
             onClick={() => setActiveTab('tracking')}
-            aria-label="Update Tracking"
-            title="Update Tracking"
+            aria-label="Semester Tracking"
+            title="Semester Tracking"
             className={`p-2 rounded-full transition-all cursor-pointer flex items-center justify-center relative ${
               activeTab === 'tracking'
                 ? 'bg-[#4A192B] text-white shadow-sm ring-1 ring-[#FF6B1A]'
@@ -731,9 +611,6 @@ export default function AdminDashboardPage() {
             }`}
           >
             <Clock className="w-4 h-4" />
-            {pendingForActiveReq.length > 0 && (
-              <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#FF6B1A] ring-1 ring-white"></span>
-            )}
           </button>
 
           {/* 4. Academic Analytics */}
@@ -846,7 +723,7 @@ export default function AdminDashboardPage() {
               </span>
             </button>
 
-            {/* 3. Update Tracking */}
+            {/* 3. Semester Tracking */}
             <button
               type="button"
               onClick={() => setActiveTab('tracking')}
@@ -857,10 +734,7 @@ export default function AdminDashboardPage() {
               }`}
             >
               <Clock className="w-3.5 h-3.5 text-[#FF6B1A]" />
-              <span>3. Update Tracking</span>
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[#FF6B1A] text-white font-bold">
-                {pendingForActiveReq.length} Pending
-              </span>
+              <span>3. Semester Tracking</span>
             </button>
 
             {/* 4. Academic Analytics */}
@@ -951,13 +825,13 @@ export default function AdminDashboardPage() {
               <div className="bg-white rounded-2xl p-4 border border-[#FF6B1A]/40 shadow-sm relative overflow-hidden">
                 <div className="absolute top-0 right-0 w-2 h-full bg-[#FF6B1A]"></div>
                 <span className="text-[11px] font-bold text-[#FF6B1A] uppercase tracking-wider block truncate">
-                  Latest Cycle Status
+                  Saved CGPA Records
                 </span>
-                <div className="text-lg sm:text-xl font-extrabold text-[#4A192B] mt-1">
-                  {submittedForActiveReq.length} / {submittedForActiveReq.length + pendingForActiveReq.length}
+                <div className="text-2xl sm:text-3xl font-extrabold text-[#4A192B] mt-1">
+                  {totalSavedSemesterRecords}
                 </div>
                 <span className="text-[10px] text-slate-600 block truncate">
-                  {activeRequest ? activeRequest.title : 'Updates'}
+                  Verified Semester Entries
                 </span>
               </div>
             </div>
@@ -991,13 +865,13 @@ export default function AdminDashboardPage() {
                   <Clock className="w-6 h-6" />
                 </div>
                 <h3 className="font-bold text-base text-slate-900 mb-1">
-                  Year-Specific Update Tracking
+                  Semester-Wise Academic Tracking
                 </h3>
                 <p className="text-xs text-slate-600 mb-4">
-                  Create academic update requests for specific cohorts and track Submitted vs Pending student lists in real-time.
+                  Select any semester (1-1 to 4-2) to inspect Submitted vs Pending student CGPA records directly from official database records.
                 </p>
                 <span className="text-xs font-bold text-[#4A192B] flex items-center gap-1 group-hover:translate-x-1 transition-transform">
-                  <span>Open Update Tracking</span>
+                  <span>Open Semester Tracking</span>
                   <ArrowRight className="w-3.5 h-3.5 text-[#FF6B1A]" />
                 </span>
               </div>
@@ -1955,447 +1829,16 @@ export default function AdminDashboardPage() {
         )}
 
         {/* ============================================================== */}
-        {/* TAB 3: YEAR-SPECIFIC UPDATE TRACKING                           */}
+        {/* TAB 3: DIRECT SEMESTER-WISE ACADEMIC RECORD TRACKING           */}
         {/* ============================================================== */}
         {activeTab === 'tracking' && (
-          <div className="space-y-6">
-            {/* Header Lockup & Request Selector */}
-            <div className="bg-white rounded-3xl p-4 sm:p-6 border border-[#C1C8B7] shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 w-full max-w-full min-w-0 overflow-hidden">
-              <div className="space-y-2.5 w-full min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                  <span className="px-2.5 py-0.5 rounded-full bg-[#FF6B1A]/15 text-[#FF6B1A] font-bold text-xs">
-                    Year-Specific Update Tracking
-                  </span>
-                  <span className="text-xs text-slate-500">
-                    (Requests target only the selected academic year)
-                  </span>
-                </div>
-
-                {/* Request Selector */}
-                <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 w-full min-w-0 max-w-full">
-                  <label htmlFor="select-req" className="text-xs font-bold text-slate-700 shrink-0">
-                    Active Request:
-                  </label>
-                  <select
-                    id="select-req"
-                    value={selectedRequestId}
-                    onChange={(e) => setSelectedRequestId(e.target.value)}
-                    className="w-full sm:w-auto max-w-full min-w-0 p-2 rounded-xl border border-slate-300 bg-white font-bold text-xs text-[#4A192B] outline-none truncate"
-                  >
-                    {updateRequests.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.title} &bull; Target: {r.targetYear} ({r.targetSemester})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {activeRequest && (
-                  <p className="text-xs text-slate-600 break-words">
-                    <strong>Instructions:</strong> {activeRequest.instructions} (Target: {activeRequest.targetYear} students for semester {activeRequest.targetSemester})
-                  </p>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setIsCreateModalOpen(true)}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#4A192B] hover:bg-[#35101E] text-white font-bold text-xs shadow-md transition-all cursor-pointer self-start md:self-auto shrink-0"
-              >
-                <PlusCircle className="w-4 h-4 text-[#FF6B1A]" />
-                <span>Create Update Request</span>
-              </button>
-            </div>
-
-            {/* MOBILE DEDICATED TRACKING VIEW (lg:hidden) */}
-            <div className="lg:hidden space-y-4">
-              {/* Segmented Control Switcher */}
-              <div className="flex p-1 bg-slate-200/80 rounded-2xl">
-                <button
-                  type="button"
-                  onClick={() => setMobileTrackingTab('pending')}
-                  className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                    mobileTrackingTab === 'pending'
-                      ? 'bg-white text-amber-950 shadow-xs ring-1 ring-amber-400'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Clock className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Pending ({pendingForActiveReq.length})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMobileTrackingTab('submitted')}
-                  className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                    mobileTrackingTab === 'submitted'
-                      ? 'bg-white text-emerald-950 shadow-xs ring-1 ring-emerald-400'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Submitted ({submittedForActiveReq.length})</span>
-                </button>
-              </div>
-
-              {/* Mobile Pending List */}
-              {mobileTrackingTab === 'pending' && (
-                <div className="bg-white rounded-2xl border border-amber-300 shadow-sm overflow-hidden p-3.5 space-y-3">
-                  <div className="flex items-center justify-between pb-2 border-b border-amber-100">
-                    <span className="font-bold text-xs text-amber-950">
-                      Pending Students ({pendingForActiveReq.length})
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadPendingTracking('pdf')}
-                        className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 text-[11px] font-bold border border-rose-200 flex items-center gap-1 cursor-pointer"
-                      >
-                        <FileText className="w-3 h-3 text-rose-600" />
-                        <span>PDF</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadPendingTracking('excel')}
-                        className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 text-[11px] font-bold border border-emerald-200 flex items-center gap-1 cursor-pointer"
-                      >
-                        <FileSpreadsheet className="w-3 h-3 text-emerald-600" />
-                        <span>Excel</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2.5">
-                    {pendingForActiveReq.length === 0 ? (
-                      <p className="text-center py-6 text-xs text-slate-500">
-                        All eligible students in this cohort have submitted their records!
-                      </p>
-                    ) : (
-                      pendingForActiveReq.map((std) => (
-                        <div key={std.id} className="p-3 rounded-xl bg-amber-50/60 border border-amber-200/80 flex items-center justify-between gap-2">
-                          <div>
-                            <h5 className="font-bold text-xs text-slate-900">{std.name}</h5>
-                            <span className="font-mono text-xs font-bold text-[#4A192B] block">{std.registerNumber}</span>
-                            <span className="text-[10px] text-slate-500">{std.year} ({std.term}) &bull; {std.location}</span>
-                          </div>
-                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px] flex-shrink-0">
-                            Pending
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Mobile Submitted List */}
-              {mobileTrackingTab === 'submitted' && (
-                <div className="bg-white rounded-2xl border border-emerald-300 shadow-sm overflow-hidden p-3.5 space-y-3">
-                  <div className="flex items-center justify-between pb-2 border-b border-emerald-100">
-                    <span className="font-bold text-xs text-emerald-950">
-                      Submitted Students ({submittedForActiveReq.length})
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadSubmittedTracking('pdf')}
-                        className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 text-[11px] font-bold border border-rose-200 flex items-center gap-1 cursor-pointer"
-                      >
-                        <FileText className="w-3 h-3 text-rose-600" />
-                        <span>PDF</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadSubmittedTracking('excel')}
-                        className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 text-[11px] font-bold border border-emerald-200 flex items-center gap-1 cursor-pointer"
-                      >
-                        <FileSpreadsheet className="w-3 h-3 text-emerald-600" />
-                        <span>Excel</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2.5">
-                    {submittedForActiveReq.length === 0 ? (
-                      <p className="text-center py-6 text-xs text-slate-500">
-                        No students have submitted records for this update cycle yet.
-                      </p>
-                    ) : (
-                      submittedForActiveReq.map((std) => (
-                        <div key={std.id} className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200/80 flex items-center justify-between gap-2">
-                          <div>
-                            <h5 className="font-bold text-xs text-slate-900">{std.name}</h5>
-                            <span className="font-mono text-xs font-bold text-[#4A192B] block">{std.registerNumber}</span>
-                            <span className="text-[10px] text-slate-500">{std.year} ({std.term})</span>
-                          </div>
-                          <div className="text-right flex flex-col items-end gap-1">
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-xs">
-                              CGPA: {std.submittedCgpa?.toFixed(2)}
-                            </span>
-                            <span className="text-[9px] text-emerald-700 font-semibold">Verified</span>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* DESKTOP VIEW: Submitted & Pending Lists Side-by-Side (hidden lg:grid) */}
-            <div className="hidden lg:grid grid-cols-2 gap-6">
-              {/* SUBMITTED STUDENTS LIST */}
-              <div className="bg-white rounded-3xl border border-emerald-300 shadow-sm overflow-hidden flex flex-col">
-                <div className="p-4 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <h4 className="font-bold text-sm text-emerald-950">
-                      Submitted Students ({submittedForActiveReq.length})
-                    </h4>
-                  </div>
-
-                  {/* Reports for Submitted List */}
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadSubmittedTracking('pdf')}
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-100 text-rose-700 text-xs font-bold border border-emerald-300 transition-colors cursor-pointer flex items-center gap-1"
-                      title="Download Submitted Students PDF"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-rose-600" />
-                      <span>PDF</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadSubmittedTracking('excel')}
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 text-xs font-bold border border-emerald-300 transition-colors cursor-pointer flex items-center gap-1"
-                      title="Download Submitted Students Excel"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Excel</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="p-3 overflow-x-auto flex-1">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="text-slate-500 border-b border-slate-100">
-                        <th className="py-2 px-3 font-bold">Name</th>
-                        <th className="py-2 px-2 font-bold">Register No.</th>
-                        <th className="py-2 px-2 font-bold">Term</th>
-                        <th className="py-2 px-2 text-center font-bold">CGPA</th>
-                        <th className="py-2 px-3 text-right font-bold">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {submittedForActiveReq.length === 0 ? (
-                        <tr>
-                          <td colSpan="5" className="py-6 text-center text-slate-500">
-                            No students have submitted records for this update cycle yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        submittedForActiveReq.map((std) => (
-                          <tr key={std.id} className="hover:bg-slate-50">
-                            <td className="py-2 px-3 font-semibold text-slate-900">{std.name}</td>
-                            <td className="py-2 px-2 font-mono font-bold text-[#4A192B]">{std.registerNumber}</td>
-                            <td className="py-2 px-2 text-slate-600">{std.year} ({std.term})</td>
-                            <td className="py-2 px-2 text-center font-bold text-emerald-700">{std.submittedCgpa?.toFixed(2)}</td>
-                            <td className="py-2 px-3 text-right">
-                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
-                                Submitted
-                              </span>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* PENDING STUDENTS LIST */}
-              <div className="bg-white rounded-3xl border border-amber-300 shadow-sm overflow-hidden flex flex-col">
-                <div className="p-4 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-amber-600" />
-                    <h4 className="font-bold text-sm text-amber-950">
-                      Pending Students ({pendingForActiveReq.length})
-                    </h4>
-                  </div>
-
-                  {/* Reports for Pending List */}
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadPendingTracking('pdf')}
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 text-rose-700 text-xs font-bold border border-amber-300 transition-colors cursor-pointer flex items-center gap-1"
-                      title="Download Pending Students PDF"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-rose-600" />
-                      <span>PDF</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadPendingTracking('excel')}
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 text-emerald-800 text-xs font-bold border border-amber-300 transition-colors cursor-pointer flex items-center gap-1"
-                      title="Download Pending Students Excel"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Excel</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="p-3 overflow-x-auto flex-1">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="text-slate-500 border-b border-slate-100">
-                        <th className="py-2 px-3 font-bold">Name</th>
-                        <th className="py-2 px-2 font-bold">Register No.</th>
-                        <th className="py-2 px-2 font-bold">Term</th>
-                        <th className="py-2 px-3 text-right font-bold">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {pendingForActiveReq.length === 0 ? (
-                        <tr>
-                          <td colSpan="4" className="py-6 text-center text-slate-500">
-                            All eligible students in this cohort have submitted their requested marks!
-                          </td>
-                        </tr>
-                      ) : (
-                        pendingForActiveReq.map((std) => (
-                          <tr key={std.id} className="hover:bg-slate-50">
-                            <td className="py-2 px-3 font-semibold text-slate-900">{std.name}</td>
-                            <td className="py-2 px-2 font-mono font-bold text-slate-700">{std.registerNumber}</td>
-                            <td className="py-2 px-2 text-slate-600">{std.year} ({std.term})</td>
-                            <td className="py-2 px-3 text-right">
-                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">
-                                Pending
-                              </span>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-
-            {/* Modal: Create Year-Specific Update Request */}
-            {isCreateModalOpen && (
-              <div
-                className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm"
-                role="dialog"
-                aria-modal="true"
-              >
-                <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-slate-200 space-y-4">
-                  <div className="flex items-start justify-between pb-3 border-b border-slate-100">
-                    <div>
-                      <h3 className="text-base font-bold text-slate-900">
-                        Create Year-Specific Update Request
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        Only students belonging to the target academic year will receive this request.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsCreateModalOpen(false)}
-                      className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
-                    >
-                      <X className="w-5 h-5" />
-                    </button>
-                  </div>
-
-                  <form onSubmit={handleCreateRequestSubmit} className="space-y-4 text-xs">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1" htmlFor="req-title">
-                        Request Title
-                      </label>
-                      <input
-                        id="req-title"
-                        type="text"
-                        required
-                        value={newTitle}
-                        onChange={(e) => setNewTitle(e.target.value)}
-                        placeholder="e.g. 5th Semester CGPA Update"
-                        className="w-full p-2.5 rounded-xl border border-slate-300 outline-none focus:ring-1 focus:ring-[#4A192B]"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block font-bold text-slate-700 mb-1" htmlFor="req-target-year">
-                          Target Academic Year
-                        </label>
-                        <select
-                          id="req-target-year"
-                          value={newTargetYear}
-                          onChange={(e) => handleTargetYearChange(e.target.value)}
-                          className="w-full p-2.5 rounded-xl border border-slate-300 bg-white outline-none focus:ring-1 focus:ring-[#4A192B] font-semibold"
-                        >
-                          <option value="2nd Year">Second Year (2nd Year)</option>
-                          <option value="3rd Year">Third Year (3rd Year)</option>
-                          <option value="4th Year">Fourth Year (4th Year)</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block font-bold text-slate-700 mb-1" htmlFor="req-target-sem">
-                          Target Semester / Term
-                        </label>
-                        <select
-                          id="req-target-sem"
-                          value={newTargetSem}
-                          onChange={(e) => setNewTargetSem(e.target.value)}
-                          className="w-full p-2.5 rounded-xl border border-slate-300 bg-white outline-none focus:ring-1 focus:ring-[#4A192B] font-semibold"
-                        >
-                          {getTermsForYear(newTargetYear).map((term) => (
-                            <option key={term} value={term}>
-                              Semester {term}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1" htmlFor="req-instructions">
-                        Instructions for Target Students
-                      </label>
-                      <textarea
-                        id="req-instructions"
-                        rows="3"
-                        value={newInstructions}
-                        onChange={(e) => setNewInstructions(e.target.value)}
-                        placeholder="e.g. Please enter and confirm your official semester CGPA."
-                        className="w-full p-2.5 rounded-xl border border-slate-300 outline-none focus:ring-1 focus:ring-[#4A192B]"
-                      />
-                    </div>
-
-                    <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-                      <button
-                        type="button"
-                        onClick={() => setIsCreateModalOpen(false)}
-                        className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        className="px-5 py-2 rounded-xl bg-[#4A192B] hover:bg-[#35101E] text-white font-bold shadow-md cursor-pointer"
-                      >
-                        Create Request
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-            )}
-          </div>
+          <SemesterTrackingView
+            availableLocations={availableLocations}
+            fetchSemesterTracking={fetchSemesterTracking}
+            exportSemesterTracking={exportSemesterTracking}
+            onViewStudent={(studentId) => setViewingStudentId(studentId)}
+            onShowToast={showToast}
+          />
         )}
 
         {/* ============================================================== */}
@@ -2622,8 +2065,6 @@ export default function AdminDashboardPage() {
           isOpen={Boolean(selectedStudentForModal)}
           onClose={() => setViewingStudentId(null)}
           latestAcademics={selectedStudentForModal ? getStudentLatestAcademics(selectedStudentForModal) : null}
-          campaigns={updateRequests}
-          updateRequests={updateRequests}
           onResetPassword={(std) => {
             setViewingStudentId(null);
             setResetModalStudent(std);
@@ -2798,7 +2239,7 @@ export default function AdminDashboardPage() {
                     <span>Safe Account Preservation</span>
                   </p>
                   <p className="text-[11px] text-amber-800">
-                    Deactivating this account blocks login access immediately. All historical semester CGPAs, campaign submissions, and audit records remain completely preserved in the database and can be reactivated anytime.
+                    Deactivating this account blocks login access immediately. All historical semester CGPAs, academic records, and audit logs remain completely preserved in the database and can be reactivated anytime.
                   </p>
                 </div>
               ) : (
@@ -3008,11 +2449,7 @@ export default function AdminDashboardPage() {
       />
 
       {/* Footer */}
-      <footer className="bg-white border-t border-[#C1C8B7] py-4 text-center text-xs text-slate-600">
-        <p>
-          &copy; {new Date().getFullYear()} {BRANDING.collegeName} &bull; {BRANDING.departmentName} &bull; HOD Administrative Console
-        </p>
-      </footer>
+      <AppFooter variant="hod" portalLabel="HOD Administrative Console" />
     </div>
   );
 }

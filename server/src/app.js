@@ -5,18 +5,29 @@ import morgan from 'morgan';
 import { ENV } from './config/env.js';
 import apiRoutes from './routes/index.js';
 import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
+import { generalApiLimiter } from './middleware/rateLimiter.js';
 
 const app = express();
 
-// Security and utility middleware
+// Security headers with Helmet
 app.use(
   helmet({
-    crossOriginResourcePolicy: { policy: 'cross-origin' }
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        connectSrc: ["'self'", 'https://*.supabase.co', 'https://*.onrender.com'],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https://*.supabase.co'],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"]
+      }
+    },
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' }
   })
 );
 app.use(morgan(ENV.NODE_ENV === 'production' ? 'combined' : 'dev'));
 
-// CORS configuration for local development and production Vercel deployments
+// CORS configuration: Strictly whitelisted production domains and local development
 const allowedOrigins = [
   ENV.CLIENT_ORIGIN,
   'https://aimlhodpanel.vercel.app',
@@ -27,11 +38,14 @@ const allowedOrigins = [
   'http://127.0.0.1:5173'
 ].filter(Boolean);
 
+// Exact regex pattern for authorized project deployments on Vercel
+const AUTHORIZED_VERCEL_REGEX = /^https:\/\/(aimlhodpanel|hodpanel|aiml-hod|aiml-students)(-[a-z0-9-]+)?\.vercel\.app$/;
+
 app.use(
   cors({
     origin: (origin, callback) => {
       // Allow requests with no origin (like mobile apps, curl, or server-to-server)
-      if (!origin || allowedOrigins.includes(origin) || origin.endsWith('.vercel.app')) {
+      if (!origin || allowedOrigins.includes(origin) || AUTHORIZED_VERCEL_REGEX.test(origin)) {
         callback(null, true);
       } else {
         callback(new Error(`Blocked by CORS policy: origin ${origin} not allowed`));
@@ -39,12 +53,16 @@ app.use(
     },
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With', 'Cache-Control', 'Pragma']
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With', 'Cache-Control', 'Pragma', 'RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset', 'Retry-After']
   })
 );
 
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+// Payload size limits: Hardened to 1MB to prevent Denial of Service via memory exhaustion
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+// Apply general API rate limiting across all API endpoints
+app.use('/api', generalApiLimiter);
 
 // Middleware to normalize duplicate /api/api prefix if encountered
 app.use((req, res, next) => {

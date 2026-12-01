@@ -1,8 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import * as api from '../services/api';
-import { getMaxCompletedSemForTerm, getTermsForYear } from '../data/mockData';
 import { getBatchLabel, getAcademicYearDisplay } from '../utils/academicYearMapping';
-import { isStudentSubmittedForCampaign, getStudentLatestAcademics } from '../utils/academicStatusUtils';
 
 const AuthContext = createContext(null);
 
@@ -76,8 +74,7 @@ export const AuthProvider = ({ children }) => {
             sscPercentage: profile.ssc_percentage || profile.sscPercentage,
             interType: profile.qualification_type || profile.qualificationType,
             interPercentage: profile.intermediate_percentage || profile.intermediatePercentage,
-            profilePhoto: profile.profile_photo_url || profile.profilePhotoUrl || profile.profile_photo_path || profile.profilePhotoPath,
-            profilePhotoPath: profile.profile_photo_path || profile.profilePhotoPath,
+            profilePhoto: profile.profile_photo_url || profile.profilePhotoUrl || null,
             hasBacklogs: profile.has_backlogs ?? profile.hasBacklogs ?? null,
             backlogCount: profile.backlog_count ?? profile.backlogCount ?? null,
             mustChangePassword: Boolean(profile.must_change_password ?? profile.mustChangePassword ?? true),
@@ -108,9 +105,8 @@ export const AuthProvider = ({ children }) => {
   // Fetch HOD data if role is admin
   const refreshHodData = useCallback(async () => {
     if (currentRole !== 'admin') return;
-    const [studentsRes, campaignsRes, analyticsRes] = await Promise.all([
+    const [studentsRes, analyticsRes] = await Promise.all([
       api.fetchHodStudents(),
-      api.fetchCampaigns(),
       api.fetchAnalytics()
     ]);
 
@@ -132,13 +128,13 @@ export const AuthProvider = ({ children }) => {
         sscPercentage: s.ssc_percentage,
         interType: s.qualification_type,
         interPercentage: s.intermediate_percentage,
-        profilePhoto: s.profile_photo_url || s.profile_photo_path,
-        profilePhotoPath: s.profile_photo_path,
+        profilePhoto: s.profile_photo_url || null,
         hasBacklogs: s.has_backlogs ?? s.hasBacklogs ?? null,
         backlogCount: s.backlog_count ?? s.backlogCount ?? null,
         mustChangePassword: Boolean(s.must_change_password),
         onboardingStatus: s.is_profile_completed ? 'Profile Completed' : 'Profile Pending',
         studentStatus: s.is_active ? 'Active' : 'Inactive',
+        is_active: s.is_active,
         semesterRecords: (s.aiml_semester_records || []).map((r) => ({
           term: `Semester ${r.semester_number}`,
           semesterNumber: r.semester_number,
@@ -149,22 +145,6 @@ export const AuthProvider = ({ children }) => {
         }))
       }));
       setStudents(mapped);
-    }
-
-    if (campaignsRes.success && Array.isArray(campaignsRes.campaigns)) {
-      const mappedReqs = campaignsRes.campaigns.map((c) => ({
-        id: c.id,
-        title: c.title,
-        targetYear: `Year ${c.target_year}`,
-        targetSemester: `Semester ${c.target_semester}`,
-        instructions: c.instructions,
-        deadline: c.deadline,
-        status: c.is_active ? 'Active' : 'Closed',
-        createdAt: c.created_at ? c.created_at.split('T')[0] : '',
-        submittedCount: c.submitted_count || 0,
-        pendingCount: c.pending_count || 0
-      }));
-      setUpdateRequests(mappedReqs);
     }
 
     if (analyticsRes.success) {
@@ -228,8 +208,7 @@ export const AuthProvider = ({ children }) => {
           sscPercentage: profile.ssc_percentage || profile.sscPercentage,
           interType: profile.qualification_type || profile.qualificationType,
           interPercentage: profile.intermediate_percentage || profile.intermediatePercentage,
-          profilePhoto: profile.profile_photo_url || profile.profilePhotoUrl || profile.profile_photo_path || profile.profilePhotoPath,
-          profilePhotoPath: profile.profile_photo_path || profile.profilePhotoPath,
+          profilePhoto: profile.profile_photo_url || profile.profilePhotoUrl || null,
           hasBacklogs: profile.has_backlogs ?? profile.hasBacklogs ?? null,
           backlogCount: profile.backlog_count ?? profile.backlogCount ?? null,
           mustChangePassword: Boolean(profile.must_change_password ?? profile.mustChangePassword ?? true),
@@ -442,46 +421,19 @@ export const AuthProvider = ({ children }) => {
         }));
         setActiveStudent((prev) => (prev ? { ...prev, semesterRecords: updatedRecords } : prev));
       }
-      try {
-        const campRes = await api.fetchStudentCampaigns();
-        const rawCampaigns = campRes.campaigns || campRes.data || [];
-        if (campRes.success && Array.isArray(rawCampaigns)) {
-          setUpdateRequests(rawCampaigns);
-        }
-      } catch (e) {
-        // non-fatal
-      }
       return { success: true };
     }
     return { success: false, error: res.error || 'Failed to submit semester CGPA' };
   };
 
-  // Create Campaign / Update Request
-  const createYearSpecificUpdateRequest = async ({ title, targetYear, targetSemester, instructions, deadline }) => {
-    // Convert 'Year 2' -> 2, 'Semester 3' -> 3
-    const parsedYear = parseInt(String(targetYear).replace(/\D/g, ''), 10) || 2;
-    const parsedSem = parseInt(String(targetSemester).replace(/\D/g, ''), 10) || 1;
-    const targetTerm = (parsedSem % 2 === 0) ? 2 : 1;
+  // HOD Direct Semester-Wise Tracking
+  const fetchSemesterTracking = useCallback(async (filters) => {
+    return api.fetchHodSemesterTracking(filters);
+  }, []);
 
-    const res = await api.createCampaign({
-      title: title.trim(),
-      target_year: parsedYear,
-      target_term: targetTerm,
-      target_semester: parsedSem,
-      instructions: instructions ? instructions.trim() : 'Please update your official semester grades.',
-      deadline: deadline || new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0]
-    });
-
-    if (res.success) {
-      await refreshHodData();
-      return res.campaign;
-    }
-    throw new Error(res.error || 'Failed to create campaign');
-  };
-
-  const isStudentSubmittedForRequest = (student, request) => {
-    return isStudentSubmittedForCampaign(student, request);
-  };
+  const exportSemesterTracking = useCallback(async (filters) => {
+    return api.fetchHodSemesterTrackingExport(filters);
+  }, []);
 
   // Administrative Student Actions (HOD)
   const resetStudentPassword = async (studentId) => {
@@ -526,7 +478,6 @@ export const AuthProvider = ({ children }) => {
         hodUser,
         activeStudent,
         students,
-        updateRequests,
         analytics,
         loginAsAdmin,
         loginAsHod: loginAsAdmin,
@@ -539,8 +490,8 @@ export const AuthProvider = ({ children }) => {
         uploadStudentPhoto,
         updateStudentAcademicDetails,
         submitSemesterCgpa,
-        createYearSpecificUpdateRequest,
-        isStudentSubmittedForRequest,
+        fetchSemesterTracking,
+        exportSemesterTracking,
         resetStudentPassword,
         updateStudentStatus,
         deleteStudentAccount,
