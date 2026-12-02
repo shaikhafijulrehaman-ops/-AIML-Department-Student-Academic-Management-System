@@ -20,7 +20,7 @@ import AppFooter from './AppFooter';
 import BRANDING from '../config/branding';
 import { ALL_SEMESTER_TERMS, getTermsForYear, getMaxCompletedSemForTerm } from '../data/mockData';
 import { uploadStudentPhoto } from '../services/api';
-import { prepareProfilePhoto } from '../utils/imageCompression';
+import { validateProfilePhoto } from '../utils/imageCompression';
 
 export default function StudentCompleteProfileView({ student, onCompleteProfile, onLogout }) {
   const [fullName, setFullName] = useState(
@@ -56,6 +56,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
   const [uploadedPhotoPath, setUploadedPhotoPath] = useState(student.profilePhotoPath || student.profile_photo_path || null);
   const [photoPreview, setPhotoPreview] = useState(student.profilePhoto || student.profile_photo_url || null);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState('');
 
   // Backlog state: null by default until student answers Yes/No
   const [hasBacklogs, setHasBacklogs] = useState(
@@ -103,35 +104,45 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
   };
 
   const handlePhotoUpload = async (e) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
     setError('');
+    setPhotoError('');
+
+    const validation = await validateProfilePhoto(file);
+    if (!validation.success || !validation.file) {
+      inputEl.value = '';
+      const msg = validation.error || 'Image size must be 100 KB or less. Please select a smaller image.';
+      setPhotoError(msg);
+      setError(msg);
+      return;
+    }
+
+    // Show preview and upload ONLY after strict 100 KB & content validation succeeds
+    const localObjectUrl = URL.createObjectURL(validation.file);
+    setPhotoPreview(localObjectUrl);
     setIsUploadingPhoto(true);
 
     try {
-      const processed = await prepareProfilePhoto(file);
-      if (!processed.success || !processed.file) {
-        setError(processed.error || 'File size exceeds 100 KB limit. Please choose a smaller photo.');
-        setIsUploadingPhoto(false);
-        return;
-      }
-
-      // Create local preview immediately
-      const objectUrl = URL.createObjectURL(processed.file);
-      setPhotoPreview(objectUrl);
-
-      const res = await uploadStudentPhoto(processed.file);
+      const res = await uploadStudentPhoto(validation.file);
       if (res?.success && (res.profilePhotoPath || res.photoPath || res.signedUrl)) {
         setUploadedPhotoPath(res.profilePhotoPath || res.photoPath);
         if (res.signedUrl) {
           setPhotoPreview(res.signedUrl);
         }
       } else {
-        setError(res?.error || 'Failed to upload photo. Please try again.');
+        setPhotoPreview(student.profilePhoto || student.profile_photo_url || null);
+        const msg = res?.error || 'Failed to upload photo. Please try again.';
+        setPhotoError(msg);
+        setError(msg);
       }
     } catch (err) {
-      setError('Failed to upload profile photo. Please try again.');
+      setPhotoPreview(student.profilePhoto || student.profile_photo_url || null);
+      const msg = 'Failed to upload profile photo. Please try again.';
+      setPhotoError(msg);
+      setError(msg);
     } finally {
       setIsUploadingPhoto(false);
     }
@@ -391,7 +402,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
                 <input
                   id="onboarding-photo"
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept=".jpg,.jpeg,.png,image/jpeg,image/png"
                   onChange={handlePhotoUpload}
                   disabled={isUploadingPhoto}
                   className="hidden"
@@ -402,7 +413,12 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
                 >
                   {isUploadingPhoto ? 'Uploading Photo...' : photoPreview ? 'Change Photo' : 'Upload Photo'}
                 </label>
-                <span className="text-[10px] text-slate-500 font-medium text-center">JPG or PNG (Max 100 KB). Your profile photo is securely stored.</span>
+                <span className="text-[10px] text-slate-500 font-medium text-center">JPG, JPEG or PNG (Max 100 KB). Your profile photo is securely stored.</span>
+                {photoError && (
+                  <p role="alert" className="text-[11px] text-rose-700 font-semibold text-center max-w-[200px]">
+                    {photoError}
+                  </p>
+                )}
               </div>
 
               {/* Personal Fields Grid */}

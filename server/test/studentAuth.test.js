@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import app from '../src/app.js';
 import { setSupabaseAdminMock, resetSupabaseAdminMock } from '../src/config/supabaseAdmin.js';
+import {
+  validateProfilePhoto,
+  MAX_PHOTO_SIZE_BYTES,
+  PHOTO_SIZE_EXCEEDED_ERROR
+} from '../../client/src/utils/imageCompression.js';
 
 let server;
 let baseUrl;
@@ -318,6 +323,24 @@ function createMockSupabaseAdmin() {
         return { data: { ...profile }, error: null };
       }
       return { data: null, error: { message: `Unknown RPC ${fnName}` } };
+    },
+    storage: {
+      from: (bucket) => ({
+        upload: async (filePath, fileBuffer, options = {}) => {
+          if (bucket !== 'aiml-student-photos') {
+            return { data: null, error: { message: `Bucket ${bucket} not found` } };
+          }
+          if (!fileBuffer || fileBuffer.length > 102400) {
+            return { data: null, error: { message: 'The object exceeded the maximum allowed size' } };
+          }
+          return { data: { path: filePath, contentType: options.contentType || 'image/jpeg' }, error: null };
+        },
+        remove: async (paths = []) => ({ data: paths, error: null }),
+        createSignedUrl: async (filePath, expiresIn) => ({
+          data: { signedUrl: `https://mock-storage.local/${bucket}/${encodeURIComponent(filePath)}?expires=${expiresIn}` },
+          error: null
+        })
+      })
     }
   };
 }
@@ -928,36 +951,184 @@ describe('Student Authentication & Profile Hardening Suite', () => {
       assert.match(data.error, /Invalid file content|No image/);
     });
 
-    test('Photo upload enforces strict 100 KB limit for JSON and multipart uploads', async () => {
-      // > 100 KB JPEG payload
-      const oversizedBuf = Buffer.alloc(102401, 0x11);
-      oversizedBuf[0] = 0xFF;
-      oversizedBuf[1] = 0xD8;
-      oversizedBuf[2] = 0xFF;
+    test('Frontend validator enforces strict 100 KB limit and magic-byte image checks', async () => {
+      const makeJpegBytes = (size) => {
+        const buf = Buffer.alloc(size, 0x11);
+        buf[0] = 0xFF;
+        buf[1] = 0xD8;
+        buf[2] = 0xFF;
+        return buf;
+      };
+      const makePngBytes = (size) => {
+        const buf = Buffer.alloc(size, 0x22);
+        buf.set([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 0);
+        return buf;
+      };
 
+      // Accepted sizes: 50 KB, 99 KB, 100 KB (exact 102,400 bytes)
+      for (const [label, size, bytes, mime, ext] of [
+        ['50 KB JPEG', 50 * 1024, makeJpegBytes(50 * 1024), 'image/jpeg', 'photo-50kb.jpg'],
+        ['50 KB PNG', 50 * 1024, makePngBytes(50 * 1024), 'image/png', 'photo-50kb.png'],
+        ['99 KB JPEG', 99 * 1024, makeJpegBytes(99 * 1024), 'image/jpeg', 'photo-99kb.jpeg'],
+        ['100 KB JPEG', MAX_PHOTO_SIZE_BYTES, makeJpegBytes(MAX_PHOTO_SIZE_BYTES), 'image/jpeg', 'photo-100kb.jpg']
+      ]) {
+        const file = new File([bytes], ext, { type: mime });
+        const result = await validateProfilePhoto(file);
+        assert.equal(result.success, true, `Expected ${label} to be accepted`);
+        assert.equal(result.file, file);
+        assert.equal(result.file.size, size);
+      }
+
+      // Rejected sizes: 101 KB (and 102,401 B), 500 KB, 2 MB
+      for (const [label, size] of [
+        ['100 KB + 1 byte', MAX_PHOTO_SIZE_BYTES + 1],
+        ['101 KB', 101 * 1024],
+        ['500 KB', 500 * 1024],
+        ['2 MB', 2 * 1024 * 1024]
+      ]) {
+        const file = new File([makeJpegBytes(size)], `oversized-${size}.jpg`, { type: 'image/jpeg' });
+        const result = await validateProfilePhoto(file);
+        assert.equal(result.success, false, `Expected ${label} to be rejected`);
+        assert.equal(result.error, PHOTO_SIZE_EXCEEDED_ERROR);
+      }
+
+      // Disguised invalid text file with .jpg extension & image/jpeg MIME -> Reject
+      const fakeTextJpg = new File([Buffer.from('not really a jpeg image')], 'fake.jpg', { type: 'image/jpeg' });
+      const fakeTextRes = await validateProfilePhoto(fakeTextJpg);
+      assert.equal(fakeTextRes.success, false);
+      assert.match(fakeTextRes.error, /Invalid image content/i);
+
+      // Disguised PNG bytes with image/jpeg MIME -> Reject
+      const mismatchedJpg = new File([makePngBytes(2048)], 'mismatched.jpg', { type: 'image/jpeg' });
+      const mismatchedRes = await validateProfilePhoto(mismatchedJpg);
+      assert.equal(mismatchedRes.success, false);
+
+      // Disallowed MIME type (webp) -> Reject
+      const webpFile = new File([Buffer.from('RIFF....WEBP')], 'avatar.webp', { type: 'image/webp' });
+      const webpRes = await validateProfilePhoto(webpFile);
+      assert.equal(webpRes.success, false);
+    });
+
+    test('Backend POST /api/student/photo accepts 50 KB, 99 KB, and 100 KB JPG/PNG images', async () => {
+      const makeJpegBytes = (size) => {
+        const buf = Buffer.alloc(size, 0x11);
+        buf[0] = 0xFF;
+        buf[1] = 0xD8;
+        buf[2] = 0xFF;
+        return buf;
+      };
+      const makePngBytes = (size) => {
+        const buf = Buffer.alloc(size, 0x22);
+        buf.set([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 0);
+        return buf;
+      };
+
+      for (const [label, buf, mime, filename] of [
+        ['50 KB JPEG', makeJpegBytes(50 * 1024), 'image/jpeg', 'p50.jpg'],
+        ['99 KB PNG', makePngBytes(99 * 1024), 'image/png', 'p99.png'],
+        ['100 KB JPEG', makeJpegBytes(MAX_PHOTO_SIZE_BYTES), 'image/jpeg', 'p100.jpg']
+      ]) {
+        const formData = new FormData();
+        formData.append('photo', new Blob([buf], { type: mime }), filename);
+        const res = await fetch(`${baseUrl}/api/student/photo`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-completed' },
+          body: formData
+        });
+        assert.equal(res.status, 200, `Expected HTTP 200 for ${label}`);
+        const data = await res.json();
+        assert.equal(data.success, true);
+        assert.ok(data.profilePhotoPath.startsWith(`${USER_ID_COMPLETED}/`));
+        assert.ok(data.signedUrl);
+      }
+
+      // 100 KB JSON base64 upload also accepted
+      const exactJsonBuf = makeJpegBytes(MAX_PHOTO_SIZE_BYTES);
       const jsonRes = await fetch(`${baseUrl}/api/student/photo`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer token-completed'
         },
-        body: JSON.stringify({ photoData: `data:image/jpeg;base64,${oversizedBuf.toString('base64')}` })
+        body: JSON.stringify({ photoData: `data:image/jpeg;base64,${exactJsonBuf.toString('base64')}` })
       });
-      assert.equal(jsonRes.status, 400);
+      assert.equal(jsonRes.status, 200);
       const jsonData = await jsonRes.json();
-      assert.match(jsonData.error, /100 KB/);
+      assert.equal(jsonData.success, true);
+    });
 
-      // Multipart > 100 KB via multer
-      const formData = new FormData();
-      formData.append('photo', new Blob([oversizedBuf], { type: 'image/jpeg' }), 'large.jpg');
-      const multipartRes = await fetch(`${baseUrl}/api/student/photo`, {
+    test('Backend POST /api/student/photo rejects 101 KB, 500 KB, and 2 MB uploads with HTTP 413 and blocks disguised files', async () => {
+      const makeJpegBytes = (size) => {
+        const buf = Buffer.alloc(size, 0x11);
+        buf[0] = 0xFF;
+        buf[1] = 0xD8;
+        buf[2] = 0xFF;
+        return buf;
+      };
+
+      // Reject > 100 KB with HTTP 413 on multipart (102401 B, 101 KB, 500 KB, 2 MB)
+      for (const [label, size] of [
+        ['100 KB + 1 B', MAX_PHOTO_SIZE_BYTES + 1],
+        ['101 KB', 101 * 1024],
+        ['500 KB', 500 * 1024],
+        ['2 MB', 2 * 1024 * 1024]
+      ]) {
+        const oversizedBuf = makeJpegBytes(size);
+        const formData = new FormData();
+        formData.append('photo', new Blob([oversizedBuf], { type: 'image/jpeg' }), `large-${size}.jpg`);
+        const multipartRes = await fetch(`${baseUrl}/api/student/photo`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-completed' },
+          body: formData
+        });
+        assert.equal(multipartRes.status, 413, `Expected HTTP 413 for multipart ${label}`);
+        const multipartData = await multipartRes.json();
+        assert.equal(multipartData.success, false);
+        assert.equal(multipartData.error, PHOTO_SIZE_EXCEEDED_ERROR);
+      }
+
+      // Reject > 100 KB JSON base64 uploads with HTTP 413 (101 KB, 500 KB, 2 MB)
+      for (const [label, size] of [
+        ['101 KB', 101 * 1024],
+        ['500 KB', 500 * 1024],
+        ['2 MB', 2 * 1024 * 1024]
+      ]) {
+        const oversizedBuf = makeJpegBytes(size);
+        const jsonRes = await fetch(`${baseUrl}/api/student/photo`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-completed'
+          },
+          body: JSON.stringify({ photoData: `data:image/jpeg;base64,${oversizedBuf.toString('base64')}` })
+        });
+        assert.equal(jsonRes.status, 413, `Expected HTTP 413 for JSON ${label}`);
+      }
+
+      // Reject disguised file: text/script content uploaded as .jpg with image/jpeg MIME
+      const disguisedForm = new FormData();
+      disguisedForm.append('photo', new Blob([Buffer.from('#!/bin/sh\necho fake')], { type: 'image/jpeg' }), 'evil.jpg');
+      const disguisedMultipartRes = await fetch(`${baseUrl}/api/student/photo`, {
         method: 'POST',
         headers: { Authorization: 'Bearer token-completed' },
-        body: formData
+        body: disguisedForm
       });
-      assert.equal(multipartRes.status, 400);
-      const multipartData = await multipartRes.json();
-      assert.match(multipartData.error, /100 KB/);
+      assert.equal(disguisedMultipartRes.status, 400);
+      const disguisedMultipartData = await disguisedMultipartRes.json();
+      assert.match(disguisedMultipartData.error, /Invalid file content/);
+
+      // Reject disguised file: PNG bytes sent with image/jpeg header
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00]);
+      const mismatchForm = new FormData();
+      mismatchForm.append('photo', new Blob([pngBytes], { type: 'image/jpeg' }), 'actually-png.jpg');
+      const mismatchRes = await fetch(`${baseUrl}/api/student/photo`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token-completed' },
+        body: mismatchForm
+      });
+      assert.equal(mismatchRes.status, 400);
+      const mismatchData = await mismatchRes.json();
+      assert.match(mismatchData.error, /Disguised or mismatched/);
     });
 
     test('POST /api/auth/student-login returns has_backlogs, backlog_count, and semester_records', async () => {

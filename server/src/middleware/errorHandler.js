@@ -7,10 +7,10 @@ export const notFoundHandler = (req, res, next) => {
 
 export const errorHandler = (err, req, res, next) => {
   if (err?.code === 'LIMIT_FILE_SIZE') {
-    return res.status(400).json({
+    return res.status(413).json({
       success: false,
-      message: 'File size exceeds 100 KB maximum limit for student profile photos.',
-      error: 'File size exceeds 100 KB maximum limit for student profile photos.'
+      message: 'Image size must be 100 KB or less. Please select a smaller image.',
+      error: 'Image size must be 100 KB or less. Please select a smaller image.'
     });
   }
 

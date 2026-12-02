@@ -7,12 +7,42 @@ import { uploadRateLimiter, passwordResetLimiter } from '../middleware/rateLimit
 
 const router = Router();
 
-const MAX_PHOTO_SIZE_BYTES = 102400; // 100 KB (matches private bucket file_size_limit)
+const MAX_PHOTO_SIZE_BYTES = 102400; // Strict 100 KB (102,400 bytes)
+const ALLOWED_PHOTO_MIMES = new Set(['image/jpeg', 'image/png']);
+const ALLOWED_PHOTO_EXTENSIONS = ['.jpg', '.jpeg', '.png'];
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_PHOTO_SIZE_BYTES }
+  limits: { fileSize: MAX_PHOTO_SIZE_BYTES },
+  fileFilter: (req, file, cb) => {
+    const extValid = ALLOWED_PHOTO_EXTENSIONS.some((ext) =>
+      String(file.originalname || '').toLowerCase().trim().endsWith(ext)
+    );
+    if (!ALLOWED_PHOTO_MIMES.has(file.mimetype) || (file.originalname && !extValid)) {
+      req.fileValidationError = 'Invalid file format. Only authentic JPG, JPEG, and PNG images are permitted.';
+      return cb(null, false);
+    }
+    return cb(null, true);
+  }
 });
+
+function handlePhotoMulterUpload(req, res, next) {
+  upload.single('photo')(req, res, (err) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({
+          success: false,
+          error: 'Image size must be 100 KB or less. Please select a smaller image.'
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid photo upload payload.'
+      });
+    }
+    return next();
+  });
+}
 
 // Standard UUID format validator (v1-v5)
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -712,12 +742,19 @@ router.post('/complete-profile', requireAuth, async (req, res, next) => {
  * POST /api/student/photo
  * Secure photo upload endpoint for student profiles.
  * Stores authenticated image in private Supabase bucket 'aiml-student-photos'.
- * Validates actual image signatures (JPEG/PNG) and enforces 100 KB maximum.
+ * Validates MIME type, extension, actual image signatures (JPEG/PNG), and enforces strict 100 KB (102,400 bytes) maximum.
  */
-router.post('/photo', requireAuth, uploadRateLimiter, upload.single('photo'), async (req, res, next) => {
+router.post('/photo', requireAuth, uploadRateLimiter, handlePhotoMulterUpload, async (req, res, next) => {
   let uploadedStoragePath = null;
   try {
     const authUserId = req.user.id;
+
+    if (req.fileValidationError) {
+      return res.status(400).json({
+        success: false,
+        error: req.fileValidationError
+      });
+    }
 
     // Fetch student profile to verify ownership and active status
     const { data: profile, error: profileErr } = await supabaseAdmin
@@ -736,8 +773,31 @@ router.post('/photo', requireAuth, uploadRateLimiter, upload.single('photo'), as
 
     // Extract file buffer from multer or fallback JSON base64
     let buffer = req.file?.buffer;
+    let declaredMime = req.file?.mimetype || null;
+
     if (!buffer && req.body.photoData) {
-      const base64Clean = req.body.photoData.replace(/^data:image\/\w+;base64,/, '');
+      const rawData = String(req.body.photoData);
+      if (rawData.startsWith('data:')) {
+        const mimeMatch = rawData.match(/^data:([^;]+);base64,/i);
+        if (!mimeMatch) {
+          return res.status(400).json({
+            success: false,
+            error: 'Invalid image payload format.'
+          });
+        }
+        const prefixMime = mimeMatch[1].toLowerCase();
+        if (prefixMime === 'image/jpg' || prefixMime === 'image/jpeg') {
+          declaredMime = 'image/jpeg';
+        } else if (prefixMime === 'image/png') {
+          declaredMime = 'image/png';
+        } else {
+          return res.status(400).json({
+            success: false,
+            error: 'Invalid file format. Only JPG, JPEG, and PNG images are permitted.'
+          });
+        }
+      }
+      const base64Clean = rawData.replace(/^data:[^;]+;base64,/i, '');
       buffer = Buffer.from(base64Clean, 'base64');
     }
 
@@ -745,15 +805,15 @@ router.post('/photo', requireAuth, uploadRateLimiter, upload.single('photo'), as
       return res.status(400).json({ success: false, error: 'No image file provided.' });
     }
 
-    // Enforce 100 KB maximum size limit (matches storage bucket capacity)
+    // Enforce strict 100 KB (102,400 bytes) maximum size limit
     if (buffer.length > MAX_PHOTO_SIZE_BYTES) {
-      return res.status(400).json({
+      return res.status(413).json({
         success: false,
-        error: 'File size exceeds 100 KB maximum limit for student profile photos.'
+        error: 'Image size must be 100 KB or less. Please select a smaller image.'
       });
     }
 
-    // Validate actual binary image signatures (magic bytes)
+    // Validate actual binary image signatures (magic bytes) and cross-check declared MIME
     const isJpeg = buffer.length >= 3 && buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF;
     const isPng = buffer.length >= 8 &&
       buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47 &&
@@ -762,7 +822,21 @@ router.post('/photo', requireAuth, uploadRateLimiter, upload.single('photo'), as
     if (!isJpeg && !isPng) {
       return res.status(400).json({
         success: false,
-        error: 'Invalid file content. Only authentic JPEG and PNG images are permitted.'
+        error: 'Invalid file content. Only authentic JPG, JPEG, and PNG images are permitted.'
+      });
+    }
+
+    if (declaredMime === 'image/jpeg' && !isJpeg) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid file content. Disguised or mismatched JPEG file rejected.'
+      });
+    }
+
+    if (declaredMime === 'image/png' && !isPng) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid file content. Disguised or mismatched PNG file rejected.'
       });
     }
 

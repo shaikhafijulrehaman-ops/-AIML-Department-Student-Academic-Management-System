@@ -1,102 +1,91 @@
 /**
- * Profile Photo Validation & Compression Utility
- * Matches private Supabase Storage bucket constraint (100 KB max, JPEG/PNG).
+ * Strict Student Profile Photo Validation Utility
+ * Enforces exact 100 KB (102,400 bytes) maximum limit, JPG/JPEG/PNG extensions,
+ * MIME type matching, and binary file header inspection before preview or upload.
  */
-export const MAX_PHOTO_SIZE_BYTES = 102400; // 100 KB
+export const MAX_PHOTO_SIZE_BYTES = 102400; // 100 KB (102,400 bytes)
 export const MAX_PHOTO_SIZE_LABEL = '100 KB';
+export const PHOTO_SIZE_EXCEEDED_ERROR = 'Image size must be 100 KB or less. Please select a smaller image.';
 
-const ALLOWED_INPUT_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png'];
+const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png'];
 
 /**
- * Validates and, if necessary, compresses/converts an image File to fit within 100 KB JPEG/PNG.
+ * Inspects file magic bytes to prevent disguised non-image files.
+ */
+async function hasValidImageHeader(file) {
+  if (typeof file.slice !== 'function') {
+    return true;
+  }
+  const headerBuf = await file.slice(0, 8).arrayBuffer();
+  const bytes = new Uint8Array(headerBuf);
+  const isJpeg = bytes.length >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF;
+  const isPng =
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4E &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0D &&
+    bytes[5] === 0x0A &&
+    bytes[6] === 0x1A &&
+    bytes[7] === 0x0A;
+
+  if (file.type === 'image/jpeg') return isJpeg;
+  if (file.type === 'image/png') return isPng;
+  return isJpeg || isPng;
+}
+
+/**
+ * Strictly validates a selected student profile photo prior to preview or upload.
+ * Rejects any file > 100 KB (102,400 bytes), non-JPG/JPEG/PNG types, or disguised headers.
  * Returns { success: true, file } or { success: false, error }.
  */
-export async function prepareProfilePhoto(file) {
+export async function validateProfilePhoto(file) {
   if (!file) {
     return { success: false, error: 'No image file selected.' };
   }
 
-  if (!ALLOWED_INPUT_TYPES.includes(file.type)) {
+  const fileName = String(file.name || '').toLowerCase().trim();
+  const hasValidExt = ALLOWED_EXTENSIONS.some((ext) => fileName.endsWith(ext));
+
+  if (!ALLOWED_MIME_TYPES.includes(file.type) || (fileName && !hasValidExt)) {
     return {
       success: false,
-      error: 'Invalid file format. Only JPEG and PNG images are supported.'
+      error: 'Invalid file format. Only JPG, JPEG, and PNG images are supported.'
     };
   }
 
-  // Upload directly without re-encoding if already JPEG/PNG within 100 KB
-  if ((file.type === 'image/jpeg' || file.type === 'image/png') && file.size <= MAX_PHOTO_SIZE_BYTES) {
-    return { success: true, file };
+  if (file.size === 0) {
+    return {
+      success: false,
+      error: 'Selected image file is empty. Please select a valid JPG or PNG image.'
+    };
   }
 
-  // Compress/resize on canvas progressively to fit within 100 KB
+  if (file.size > MAX_PHOTO_SIZE_BYTES) {
+    return {
+      success: false,
+      error: PHOTO_SIZE_EXCEEDED_ERROR
+    };
+  }
+
   try {
-    const img = await loadImageFromFile(file);
-
-    // If original PNG/JPEG is slightly over 100KB or WebP, encode cleanly as JPEG
-    const maxDimensions = [800, 600, 480, 360, 280];
-    const qualities = [0.85, 0.72, 0.60, 0.48, 0.36];
-
-    for (const maxDim of maxDimensions) {
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        if (width > height) {
-          height = Math.max(1, Math.round((height * maxDim) / width));
-          width = maxDim;
-        } else {
-          width = Math.max(1, Math.round((width * maxDim) / height));
-          height = maxDim;
-        }
-      }
-
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      // White background prevents transparent PNG pixels turning black in JPEG
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(img, 0, 0, width, height);
-
-      for (const quality of qualities) {
-        const blob = await canvasToBlob(canvas, 'image/jpeg', quality);
-        if (blob && blob.size <= MAX_PHOTO_SIZE_BYTES) {
-          const baseName = (file.name || 'profile-photo').replace(/\.[^/.]+$/, '');
-          const compressedFile = new File([blob], `${baseName}.jpg`, {
-            type: 'image/jpeg'
-          });
-          return { success: true, file: compressedFile };
-        }
-      }
+    const validHeader = await hasValidImageHeader(file);
+    if (!validHeader) {
+      return {
+        success: false,
+        error: 'Invalid image content. Only authentic JPG, JPEG, and PNG files are permitted.'
+      };
     }
-
+  } catch {
     return {
       success: false,
-      error: `Image exceeds the ${MAX_PHOTO_SIZE_LABEL} limit even after compression. Please choose a smaller photo.`
-    };
-  } catch (err) {
-    return {
-      success: false,
-      error: `Failed to process image. Please select a JPEG or PNG photo under ${MAX_PHOTO_SIZE_LABEL}.`
+      error: 'Unable to read image file. Please select a valid JPG or PNG image.'
     };
   }
+
+  return { success: true, file };
 }
 
-function loadImageFromFile(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('Failed to decode image'));
-      img.src = event.target.result;
-    };
-    reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function canvasToBlob(canvas, mimeType, quality) {
-  return new Promise((resolve) => {
-    canvas.toBlob((blob) => resolve(blob), mimeType, quality);
-  });
-}
+export const prepareProfilePhoto = validateProfilePhoto;

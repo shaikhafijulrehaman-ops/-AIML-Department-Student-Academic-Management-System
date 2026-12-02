@@ -39,7 +39,7 @@ import {
   getSemesterUpdateStatus,
   getStudentLatestAcademics
 } from '../../utils/academicStatusUtils';
-import { prepareProfilePhoto } from '../../utils/imageCompression';
+import { validateProfilePhoto } from '../../utils/imageCompression';
 import { useTheme } from '../../context/ThemeContext';
 import { THEMES } from '../../config/theme';
 import StudentChangePasswordView from '../../components/StudentChangePasswordView';
@@ -95,6 +95,7 @@ export default function StudentDashboardPage() {
   });
 
   const [photoPreview, setPhotoPreview] = useState(activeStudent?.profilePhoto || null);
+  const [photoError, setPhotoError] = useState('');
   const [isProfileDirty, setIsProfileDirty] = useState(false);
 
   // Reset form whenever active student changes
@@ -123,29 +124,33 @@ export default function StudentDashboardPage() {
   };
 
   const handlePhotoSelect = async (e) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
+    setPhotoError('');
+    const validation = await validateProfilePhoto(file);
+    if (!validation.success || !validation.file) {
+      inputEl.value = '';
+      const msg = validation.error || 'Image size must be 100 KB or less. Please select a smaller image.';
+      setPhotoError(msg);
+      setToastMessage({
+        text: msg,
+        type: 'error'
+      });
+      return;
+    }
+
+    // Show selected image preview and upload ONLY after strict validation passes
+    const localUrl = URL.createObjectURL(validation.file);
+    setPhotoPreview(localUrl);
     setIsPhotoUploading(true);
 
     try {
-      const processed = await prepareProfilePhoto(file);
-      if (!processed.success || !processed.file) {
-        setToastMessage({
-          text: processed.error || 'File size exceeds 100 KB limit. Please select an image under 100 KB.',
-          type: 'error'
-        });
-        setIsPhotoUploading(false);
-        return;
-      }
-
-      // Immediate local preview
-      const localUrl = URL.createObjectURL(processed.file);
-      setPhotoPreview(localUrl);
-
-      const res = await uploadStudentPhoto(processed.file);
+      const res = await uploadStudentPhoto(validation.file);
       if (res?.success && res.signedUrl) {
         setPhotoPreview(res.signedUrl);
+        setPhotoError('');
         setToastMessage({
           text: 'Profile photo uploaded and saved successfully.',
           type: 'success'
@@ -153,15 +158,19 @@ export default function StudentDashboardPage() {
         setTimeout(() => setToastMessage(null), 4000);
       } else {
         setPhotoPreview(activeStudent?.profilePhoto || null);
+        const msg = res?.error || 'Failed to upload photo. Please try again.';
+        setPhotoError(msg);
         setToastMessage({
-          text: res?.error || 'Failed to upload photo. Please try again.',
+          text: msg,
           type: 'error'
         });
       }
     } catch (err) {
       setPhotoPreview(activeStudent?.profilePhoto || null);
+      const msg = 'Error occurred during photo upload. Please try again.';
+      setPhotoError(msg);
       setToastMessage({
-        text: 'Error occurred during photo upload. Please try again.',
+        text: msg,
         type: 'error'
       });
     } finally {
@@ -1027,15 +1036,20 @@ export default function StudentDashboardPage() {
                       <input
                         id="profile-photo-input"
                         type="file"
-                        accept="image/jpeg,image/png"
+                        accept=".jpg,.jpeg,.png,image/jpeg,image/png"
                         disabled={isPhotoUploading}
                         onChange={handlePhotoSelect}
                         className="hidden"
                       />
                     </label>
                     <p className="text-[11px] text-slate-500">
-                      Supports PNG and JPEG (Max 100 KB). Your profile photo is securely stored.
+                      Supports JPG, JPEG, and PNG (Max 100 KB). Your profile photo is securely stored.
                     </p>
+                    {photoError && (
+                      <p role="alert" className="text-[11px] text-rose-700 font-semibold">
+                        {photoError}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
