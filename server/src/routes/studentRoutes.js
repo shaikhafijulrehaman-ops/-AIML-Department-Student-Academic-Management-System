@@ -7,9 +7,11 @@ import { uploadRateLimiter, passwordResetLimiter } from '../middleware/rateLimit
 
 const router = Router();
 
+const MAX_PHOTO_SIZE_BYTES = 102400; // 100 KB (matches private bucket file_size_limit)
+
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 1048576 } // 1MB max
+  limits: { fileSize: MAX_PHOTO_SIZE_BYTES }
 });
 
 // Standard UUID format validator (v1-v5)
@@ -710,7 +712,7 @@ router.post('/complete-profile', requireAuth, async (req, res, next) => {
  * POST /api/student/photo
  * Secure photo upload endpoint for student profiles.
  * Stores authenticated image in private Supabase bucket 'aiml-student-photos'.
- * Validates actual image signatures (JPEG/PNG) and enforces 1 MB maximum.
+ * Validates actual image signatures (JPEG/PNG) and enforces 100 KB maximum.
  */
 router.post('/photo', requireAuth, uploadRateLimiter, upload.single('photo'), async (req, res, next) => {
   let uploadedStoragePath = null;
@@ -743,11 +745,11 @@ router.post('/photo', requireAuth, uploadRateLimiter, upload.single('photo'), as
       return res.status(400).json({ success: false, error: 'No image file provided.' });
     }
 
-    // Enforce 1 MB maximum size limit
-    if (buffer.length > 1048576) {
+    // Enforce 100 KB maximum size limit (matches storage bucket capacity)
+    if (buffer.length > MAX_PHOTO_SIZE_BYTES) {
       return res.status(400).json({
         success: false,
-        error: 'File size exceeds 1 MB maximum limit for student profile photos.'
+        error: 'File size exceeds 100 KB maximum limit for student profile photos.'
       });
     }
 

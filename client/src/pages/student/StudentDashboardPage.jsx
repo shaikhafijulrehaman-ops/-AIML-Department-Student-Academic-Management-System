@@ -39,6 +39,7 @@ import {
   getSemesterUpdateStatus,
   getStudentLatestAcademics
 } from '../../utils/academicStatusUtils';
+import { prepareProfilePhoto } from '../../utils/imageCompression';
 import { useTheme } from '../../context/ThemeContext';
 import { THEMES } from '../../config/theme';
 import StudentChangePasswordView from '../../components/StudentChangePasswordView';
@@ -125,31 +126,24 @@ export default function StudentDashboardPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Validate mime type: JPEG and PNG strictly required
-    if (!['image/jpeg', 'image/png'].includes(file.type)) {
-      setToastMessage({
-        text: 'Invalid file format. Only JPEG and PNG images are supported.',
-        type: 'error'
-      });
-      return;
-    }
-
-    // Validate size: 1 MB maximum
-    if (file.size > 1048576) {
-      setToastMessage({
-        text: 'File size exceeds 1 MB limit. Please select an image under 1 MB.',
-        type: 'error'
-      });
-      return;
-    }
-
-    // Immediate local preview
-    const localUrl = URL.createObjectURL(file);
-    setPhotoPreview(localUrl);
     setIsPhotoUploading(true);
 
     try {
-      const res = await uploadStudentPhoto(file);
+      const processed = await prepareProfilePhoto(file);
+      if (!processed.success || !processed.file) {
+        setToastMessage({
+          text: processed.error || 'File size exceeds 100 KB limit. Please select an image under 100 KB.',
+          type: 'error'
+        });
+        setIsPhotoUploading(false);
+        return;
+      }
+
+      // Immediate local preview
+      const localUrl = URL.createObjectURL(processed.file);
+      setPhotoPreview(localUrl);
+
+      const res = await uploadStudentPhoto(processed.file);
       if (res?.success && res.signedUrl) {
         setPhotoPreview(res.signedUrl);
         setToastMessage({
@@ -1040,7 +1034,7 @@ export default function StudentDashboardPage() {
                       />
                     </label>
                     <p className="text-[11px] text-slate-500">
-                      Supports PNG and JPEG (Max 1MB). Your profile photo is securely stored.
+                      Supports PNG and JPEG (Max 100 KB). Your profile photo is securely stored.
                     </p>
                   </div>
                 </div>

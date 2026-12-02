@@ -928,6 +928,38 @@ describe('Student Authentication & Profile Hardening Suite', () => {
       assert.match(data.error, /Invalid file content|No image/);
     });
 
+    test('Photo upload enforces strict 100 KB limit for JSON and multipart uploads', async () => {
+      // > 100 KB JPEG payload
+      const oversizedBuf = Buffer.alloc(102401, 0x11);
+      oversizedBuf[0] = 0xFF;
+      oversizedBuf[1] = 0xD8;
+      oversizedBuf[2] = 0xFF;
+
+      const jsonRes = await fetch(`${baseUrl}/api/student/photo`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-completed'
+        },
+        body: JSON.stringify({ photoData: `data:image/jpeg;base64,${oversizedBuf.toString('base64')}` })
+      });
+      assert.equal(jsonRes.status, 400);
+      const jsonData = await jsonRes.json();
+      assert.match(jsonData.error, /100 KB/);
+
+      // Multipart > 100 KB via multer
+      const formData = new FormData();
+      formData.append('photo', new Blob([oversizedBuf], { type: 'image/jpeg' }), 'large.jpg');
+      const multipartRes = await fetch(`${baseUrl}/api/student/photo`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token-completed' },
+        body: formData
+      });
+      assert.equal(multipartRes.status, 400);
+      const multipartData = await multipartRes.json();
+      assert.match(multipartData.error, /100 KB/);
+    });
+
     test('POST /api/auth/student-login returns has_backlogs, backlog_count, and semester_records', async () => {
       const res = await fetch(`${baseUrl}/api/auth/student-login`, {
         method: 'POST',

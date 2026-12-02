@@ -20,6 +20,7 @@ import AppFooter from './AppFooter';
 import BRANDING from '../config/branding';
 import { ALL_SEMESTER_TERMS, getTermsForYear, getMaxCompletedSemForTerm } from '../data/mockData';
 import { uploadStudentPhoto } from '../services/api';
+import { prepareProfilePhoto } from '../utils/imageCompression';
 
 export default function StudentCompleteProfileView({ student, onCompleteProfile, onLogout }) {
   const [fullName, setFullName] = useState(
@@ -106,74 +107,21 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
     if (!file) return;
 
     setError('');
-    // Validate MIME types - accept JPEG, PNG, or convert WebP
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setError('Invalid file format. Only JPEG and PNG images are supported.');
-      return;
-    }
-
     setIsUploadingPhoto(true);
 
     try {
-      // Create local preview immediately
-      const objectUrl = URL.createObjectURL(file);
-      setPhotoPreview(objectUrl);
-
-      // Compress/normalize image to ensure <= 1MB JPEG/PNG
-      const processImage = () => new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const img = new Image();
-          img.onload = () => {
-            const maxDim = 1000;
-            let width = img.width;
-            let height = img.height;
-            if (width > maxDim || height > maxDim) {
-              if (width > height) {
-                height = Math.round((height * maxDim) / width);
-                width = maxDim;
-              } else {
-                width = Math.round((width * maxDim) / height);
-                height = maxDim;
-              }
-            }
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0, width, height);
-
-            // Determine output mime: preserve PNG if original was PNG, else JPEG
-            const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-            canvas.toBlob((blob) => {
-              if (!blob) {
-                reject(new Error('Canvas compression failed'));
-                return;
-              }
-              const processedFile = new File([blob], file.name.replace(/\.[^/.]+$/, outMime === 'image/png' ? '.png' : '.jpg'), {
-                type: outMime
-              });
-              resolve(processedFile);
-            }, outMime, 0.88);
-          };
-          img.onerror = () => reject(new Error('Failed to load image'));
-          img.src = event.target.result;
-        };
-        reader.onerror = () => reject(new Error('Failed to read file'));
-        reader.readAsDataURL(file);
-      });
-
-      const fileToUpload = (file.size > 1048576 || file.type === 'image/webp')
-        ? await processImage()
-        : file;
-
-      if (fileToUpload.size > 1048576) {
-        setError('Processed file size exceeds 1 MB limit. Please choose a smaller photo.');
+      const processed = await prepareProfilePhoto(file);
+      if (!processed.success || !processed.file) {
+        setError(processed.error || 'File size exceeds 100 KB limit. Please choose a smaller photo.');
         setIsUploadingPhoto(false);
         return;
       }
 
-      const res = await uploadStudentPhoto(fileToUpload);
+      // Create local preview immediately
+      const objectUrl = URL.createObjectURL(processed.file);
+      setPhotoPreview(objectUrl);
+
+      const res = await uploadStudentPhoto(processed.file);
       if (res?.success && (res.profilePhotoPath || res.photoPath || res.signedUrl)) {
         setUploadedPhotoPath(res.profilePhotoPath || res.photoPath);
         if (res.signedUrl) {
@@ -454,7 +402,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
                 >
                   {isUploadingPhoto ? 'Uploading Photo...' : photoPreview ? 'Change Photo' : 'Upload Photo'}
                 </label>
-                <span className="text-[10px] text-slate-500 font-medium text-center">JPG or PNG (Max 1MB). Your profile photo is securely stored.</span>
+                <span className="text-[10px] text-slate-500 font-medium text-center">JPG or PNG (Max 100 KB). Your profile photo is securely stored.</span>
               </div>
 
               {/* Personal Fields Grid */}

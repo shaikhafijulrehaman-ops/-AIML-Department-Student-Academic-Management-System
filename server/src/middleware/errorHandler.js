@@ -6,6 +6,14 @@ export const notFoundHandler = (req, res, next) => {
 };
 
 export const errorHandler = (err, req, res, next) => {
+  if (err?.code === 'LIMIT_FILE_SIZE') {
+    return res.status(400).json({
+      success: false,
+      message: 'File size exceeds 100 KB maximum limit for student profile photos.',
+      error: 'File size exceeds 100 KB maximum limit for student profile photos.'
+    });
+  }
+
   const statusCode = err.status || err.statusCode || (err.type === 'entity.too.large' ? 413 : 500);
   
   // Safe internal logging without exposing credentials or sensitive tokens
