@@ -43,9 +43,11 @@ import CollegeLogo from '../../components/CollegeLogo';
 import AppFooter from '../../components/AppFooter';
 import StudentProfileModal from '../../components/StudentProfileModal';
 import CreateStudentModal from '../../components/CreateStudentModal';
+import BulkCreateStudentsView from '../../components/BulkCreateStudentsView';
 import SemesterTrackingView from '../../components/SemesterTrackingView';
 import ErrorBoundary from '../../components/ErrorBoundary';
 import { useAuth } from '../../context/AuthContext';
+import { fetchStudentDependencies } from '../../services/api';
 import { getStudentLatestAcademics } from '../../utils/academicStatusUtils';
 import { ACADEMIC_YEAR_TO_BATCH, getBatchLabel } from '../../utils/academicYearMapping';
 import { downloadExcelReport, downloadPdfReport, generateReportNaming } from '../../utils/reportExporter';
@@ -68,12 +70,14 @@ export default function AdminDashboardPage() {
     exportSemesterTracking,
     resetStudentPassword,
     updateStudentStatus,
-    deleteStudentAccount
+    deleteStudentAccount,
+    refreshHodData
   } = useAuth();
 
   // Navigation tab strictly limited to the 4 required sections:
   // 1. Overview | 2. Student Directory | 3. Semester Tracking | 4. Academic Analytics
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'directory' | 'tracking' | 'analytics'
+  const [isBulkProvisionOpen, setIsBulkProvisionOpen] = useState(false);
 
   // Mobile dedicated states
   const [isMobileFilterOpen, setIsMobileFilterOpen] = useState(false);
@@ -114,6 +118,45 @@ export default function AdminDashboardPage() {
   const [deleteModalStudent, setDeleteModalStudent] = useState(null);
   const [deleteConfirmRegNo, setDeleteConfirmRegNo] = useState('');
   const [isDeletingStudent, setIsDeletingStudent] = useState(false);
+  const [deleteDependencies, setDeleteDependencies] = useState(null);
+  const [isLoadingDependencies, setIsLoadingDependencies] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    if (!deleteModalStudent?.id) {
+      setDeleteDependencies(null);
+      setIsLoadingDependencies(false);
+      return;
+    }
+    setIsLoadingDependencies(true);
+    fetchStudentDependencies(deleteModalStudent.id)
+      .then((res) => {
+        if (!active) return;
+        if (res?.success && res.data) {
+          setDeleteDependencies(res.data);
+        } else {
+          const fallbackSemCount = deleteModalStudent.semesterRecords?.filter(
+            (r) => r.status === 'Updated' || r.cgpa !== null
+          ).length || 0;
+          setDeleteDependencies({
+            studentName: deleteModalStudent.name || 'Profile Pending',
+            registerNumber: deleteModalStudent.registerNumber,
+            semesterRecordCount: fallbackSemCount,
+            campaignAssignmentCount: 0,
+            hasProfilePhoto: Boolean(deleteModalStudent.profilePhoto || deleteModalStudent.profilePhotoPath),
+            canDeletePermanently: fallbackSemCount === 0
+          });
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setDeleteDependencies(null);
+      })
+      .finally(() => {
+        if (active) setIsLoadingDependencies(false);
+      });
+    return () => { active = false; };
+  }, [deleteModalStudent]);
 
   // Dynamic Location options extracted from actual student records + standard institutional locations
   const availableLocations = useMemo(() => {
@@ -586,7 +629,10 @@ export default function AdminDashboardPage() {
           {/* 2. Student Directory */}
           <button
             type="button"
-            onClick={() => setActiveTab('directory')}
+            onClick={() => {
+              setIsBulkProvisionOpen(false);
+              setActiveTab('directory');
+            }}
             aria-label="Student Directory"
             title="Student Directory"
             className={`p-2 rounded-full transition-all cursor-pointer flex items-center justify-center relative ${
@@ -709,7 +755,10 @@ export default function AdminDashboardPage() {
             {/* 2. Student Directory */}
             <button
               type="button"
-              onClick={() => setActiveTab('directory')}
+              onClick={() => {
+                setIsBulkProvisionOpen(false);
+                setActiveTab('directory');
+              }}
               className={`py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
                 activeTab === 'directory'
                   ? 'border-[#FF6B1A] text-white'
@@ -837,9 +886,12 @@ export default function AdminDashboardPage() {
             </div>
 
             {/* Quick Navigation Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
               <div
-                onClick={() => setActiveTab('directory')}
+                onClick={() => {
+                  setIsBulkProvisionOpen(false);
+                  setActiveTab('directory');
+                }}
                 className="bg-white rounded-3xl p-6 border border-[#C1C8B7] shadow-sm hover:shadow-md transition-all cursor-pointer group"
               >
                 <div className="w-12 h-12 rounded-2xl bg-[#4A192B]/10 text-[#4A192B] flex items-center justify-center mb-4 group-hover:bg-[#4A192B] group-hover:text-white transition-colors">
@@ -853,6 +905,28 @@ export default function AdminDashboardPage() {
                 </p>
                 <span className="text-xs font-bold text-[#4A192B] flex items-center gap-1 group-hover:translate-x-1 transition-transform">
                   <span>Open Directory</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-[#FF6B1A]" />
+                </span>
+              </div>
+
+              <div
+                onClick={() => {
+                  setActiveTab('directory');
+                  setIsBulkProvisionOpen(true);
+                }}
+                className="bg-white rounded-3xl p-6 border border-[#C1C8B7] shadow-sm hover:shadow-md transition-all cursor-pointer group"
+              >
+                <div className="w-12 h-12 rounded-2xl bg-[#4A192B]/10 text-[#4A192B] flex items-center justify-center mb-4 group-hover:bg-[#4A192B] group-hover:text-white transition-colors">
+                  <UserPlus className="w-6 h-6" />
+                </div>
+                <h3 className="font-bold text-base text-slate-900 mb-1">
+                  Bulk Student Account Creation
+                </h3>
+                <p className="text-xs text-slate-600 mb-4">
+                  Provision batches via Register Number Range or Excel/CSV import with automatic duplicate checks and one-time credentials.
+                </p>
+                <span className="text-xs font-bold text-[#4A192B] flex items-center gap-1 group-hover:translate-x-1 transition-transform">
+                  <span>Open Bulk Provisioning</span>
                   <ArrowRight className="w-3.5 h-3.5 text-[#FF6B1A]" />
                 </span>
               </div>
@@ -899,9 +973,19 @@ export default function AdminDashboardPage() {
         )}
 
         {/* ============================================================== */}
-        {/* TAB 2: STUDENT DIRECTORY                                       */}
+        {/* TAB 2: STUDENT DIRECTORY OR BULK PROVISIONING                  */}
         {/* ============================================================== */}
-        {activeTab === 'directory' && (
+        {activeTab === 'directory' && isBulkProvisionOpen && (
+          <ErrorBoundary>
+            <BulkCreateStudentsView
+              onBackToDirectory={() => setIsBulkProvisionOpen(false)}
+              onBatchCompleted={() => refreshHodData?.()}
+              showToast={showToast}
+            />
+          </ErrorBoundary>
+        )}
+
+        {activeTab === 'directory' && !isBulkProvisionOpen && (
           <div className="space-y-4 sm:space-y-6">
             {/* ONBOARDING STATUS SUMMARY CARDS */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -991,7 +1075,7 @@ export default function AdminDashboardPage() {
                   </div>
                 </div>
 
-                {/* Top Action Bar: Add Student + Clear search + Filter toggle */}
+                {/* Top Action Bar: Add Student + Bulk Create + Clear search + Filter toggle */}
                 <div className="flex flex-wrap items-center gap-2">
                   {/* PROMINENT ADD STUDENT BUTTON */}
                   <button
@@ -1001,6 +1085,16 @@ export default function AdminDashboardPage() {
                   >
                     <UserPlus className="w-4 h-4 text-[#FF6B1A]" />
                     <span>+ Add Student</span>
+                  </button>
+
+                  {/* BULK STUDENT ACCOUNT CREATION BUTTON */}
+                  <button
+                    type="button"
+                    onClick={() => setIsBulkProvisionOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FF6B1A] hover:bg-[#E55B10] active:scale-95 text-white text-xs font-bold shadow-sm transition-all cursor-pointer shrink-0"
+                  >
+                    <Users className="w-4 h-4 text-white" />
+                    <span>Bulk Student Account Creation</span>
                   </button>
 
                   {(searchRegNo || searchName || appliedFilters.status !== 'All') && (
@@ -2327,8 +2421,56 @@ export default function AdminDashboardPage() {
               </button>
             </div>
 
+            {/* Dependency Inspection Summary (Always displayed before permanent deletion) */}
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Student Name:</span>
+                <strong className="text-slate-900">{deleteDependencies?.studentName || deleteModalStudent.name || 'Profile Pending'}</strong>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Register Number:</span>
+                <strong className="font-mono text-[#4A192B]">{deleteDependencies?.registerNumber || deleteModalStudent.registerNumber}</strong>
+              </div>
+              {isLoadingDependencies ? (
+                <div className="flex items-center gap-2 text-slate-600 pt-1">
+                  <Clock className="w-3.5 h-3.5 animate-spin text-[#4A192B]" />
+                  <span>Inspecting database dependencies...</span>
+                </div>
+              ) : (
+                <>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Semester CGPA Records:</span>
+                    <strong className="text-slate-900">{deleteDependencies?.semesterRecordCount ?? (deleteModalStudent.semesterRecords?.filter(r => r.status === 'Updated' || r.cgpa !== null).length || 0)}</strong>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Campaign Relationships:</span>
+                    <strong className="text-slate-900">{deleteDependencies?.campaignAssignmentCount ?? 0}</strong>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Profile Photo Status:</span>
+                    <strong className="text-slate-900">
+                      {(deleteDependencies ? deleteDependencies.hasProfilePhoto : Boolean(deleteModalStudent.profilePhoto || deleteModalStudent.profilePhotoPath))
+                        ? 'Uploaded (will be removed)'
+                        : 'No photo uploaded'}
+                    </strong>
+                  </div>
+                </>
+              )}
+            </div>
+
             {/* Check for existing semester or campaign records */}
-            {deleteModalStudent.semesterRecords && deleteModalStudent.semesterRecords.filter(r => r.status === 'Updated' || r.cgpa !== null).length > 0 ? (
+            {isLoadingDependencies ? (
+              <div className="flex justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteModalStudent(null)}
+                  className="px-4 py-2 rounded-xl text-slate-600 hover:bg-slate-100 font-bold text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : ((deleteDependencies?.semesterRecordCount ?? (deleteModalStudent.semesterRecords?.filter(r => r.status === 'Updated' || r.cgpa !== null).length || 0)) > 0 ||
+                (deleteDependencies?.campaignAssignmentCount ?? 0) > 0) ? (
               <div className="space-y-4 text-xs text-slate-700">
                 <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 space-y-2">
                   <p className="font-bold flex items-center gap-1.5 text-rose-700">
@@ -2336,8 +2478,9 @@ export default function AdminDashboardPage() {
                     <span>Permanent Deletion Blocked – Institutional Data Retention</span>
                   </p>
                   <p className="text-[11px] leading-relaxed text-rose-800">
-                    This student has <strong>{deleteModalStudent.semesterRecords.filter(r => r.status === 'Updated' || r.cgpa !== null).length} validated semester CGPA record(s)</strong> attached.
-                    Under institutional data retention policy, accounts with academic records cannot be permanently destroyed.
+                    This student has <strong>{deleteDependencies?.semesterRecordCount ?? 0} semester record(s)</strong> and{' '}
+                    <strong>{deleteDependencies?.campaignAssignmentCount ?? 0} campaign relationship(s)</strong> attached.
+                    Under institutional data retention policy, accounts with historical records cannot be permanently destroyed.
                   </p>
                   <p className="text-[11px] font-semibold text-rose-900">
                     Recommended Safe Action: Use <strong>Deactivate Student</strong> to revoke login access while permanently preserving the department academic archive.
@@ -2366,14 +2509,10 @@ export default function AdminDashboardPage() {
               </div>
             ) : (
               <div className="space-y-4 text-xs text-slate-700">
-                <p>
-                  Student:{' '}
-                  <strong className="text-slate-900 font-bold">{deleteModalStudent.name || deleteModalStudent.registerNumber}</strong> ({deleteModalStudent.registerNumber}).
-                </p>
                 <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 space-y-1">
                   <p className="font-bold">Permanent Destructive Action</p>
                   <p className="text-[11px] text-rose-800">
-                    This student has 0 historical semester records. Deletion will permanently erase the student profile, photo, database row, and authentication credentials. This cannot be undone.
+                    This student has 0 semester records and 0 campaign links. Deletion will permanently erase the student profile, photo (if any), database row, and authentication credentials. This cannot be undone.
                   </p>
                 </div>
 
@@ -2439,9 +2578,9 @@ export default function AdminDashboardPage() {
       <CreateStudentModal
         isOpen={isAddStudentOpen}
         onClose={() => setIsAddStudentOpen(false)}
-        onCreateStudent={({ registerNumber, initialPassword }) => {
-          const res = createStudentAccount({ registerNumber, initialPassword });
-          if (res.success) {
+        onCreateStudent={async ({ registerNumber, initialPassword }) => {
+          const res = await createStudentAccount({ registerNumber, initialPassword });
+          if (res?.success) {
             showToast(`Student account "${registerNumber}" created successfully (Profile Pending).`, 'success');
           }
           return res;

@@ -26,7 +26,8 @@ export const ENV = {
     process.env.SUPABASE_ADMIN_KEY || 
     process.env.SERVICE_ROLE_KEY || 
     process.env.SUPABASE_KEY || 
-    ''
+    '',
+  BULK_MAX_BATCH_SIZE: Math.min(Math.max(parseInt(process.env.BULK_MAX_BATCH_SIZE, 10) || 359, 1), 1000)
 };
 
 export default ENV;

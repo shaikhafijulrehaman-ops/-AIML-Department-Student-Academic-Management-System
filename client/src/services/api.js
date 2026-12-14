@@ -523,3 +523,85 @@ export const fetchStudentById = async (studentId) => {
     method: 'GET'
   });
 };
+
+export const fetchStudentDependencies = async (studentId) => {
+  return request(`/api/hod/students/${studentId}/dependencies`, {
+    method: 'GET'
+  });
+};
+
+export const fetchBulkProvisionConfig = async () => {
+  return request('/api/hod/students/bulk/config', {
+    method: 'GET'
+  });
+};
+
+export const previewBulkRange = async ({ startRegisterNumber, endRegisterNumber }) => {
+  return request('/api/hod/students/bulk/preview', {
+    method: 'POST',
+    body: JSON.stringify({
+      mode: 'range',
+      startRegisterNumber,
+      endRegisterNumber
+    })
+  });
+};
+
+export const previewBulkImportFile = async (file) => {
+  const url = buildApiUrl('/api/hod/students/bulk/preview');
+  const makeAttempt = async (authToken) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const headers = {
+      'Accept': 'application/json',
+      ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+    };
+    const res = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers,
+      body: formData
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        success: false,
+        status: res.status,
+        error: data.error || data.message || `Import preview failed with status ${res.status}`
+      };
+    }
+    return { success: true, ...data };
+  };
+
+  try {
+    const token = getAuthToken();
+    let result = await makeAttempt(token);
+    if (!result.success && result.status === 401 && getRefreshToken()) {
+      const refreshRes = await refreshAuthSession();
+      if (refreshRes.success && refreshRes.token) {
+        result = await makeAttempt(refreshRes.token);
+      }
+    }
+    return result;
+  } catch (err) {
+    return {
+      success: false,
+      error: err?.name === 'AbortError'
+        ? 'Bulk import preview timed out. Please try a smaller file.'
+        : (err?.message || 'Network error while inspecting import file.')
+    };
+  }
+};
+
+export const createBulkStudentChunk = async ({ registerNumbers, cohort = null, concurrency = 3 }) => {
+  return request('/api/hod/students/bulk/create', {
+    method: 'POST',
+    body: JSON.stringify({ registerNumbers, cohort, concurrency })
+  });
+};
+
+export const reconcileStudentAccount = async ({ registerNumber, cohort = null }) => {
+  return request('/api/hod/students/reconcile', {
+    method: 'POST',
+    body: JSON.stringify({ registerNumber, cohort })
+  });
+};

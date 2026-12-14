@@ -96,6 +96,13 @@ export const accountCreationLimiter = new MemoryRateLimiter({
   message: 'Account creation rate limit reached. Please wait before creating more accounts.'
 }).middleware();
 
+// Bulk provisioning & chunked batch creation: 120 requests per 15 minutes
+export const bulkProvisionLimiter = new MemoryRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 120,
+  message: 'Bulk provisioning rate limit reached. Please wait briefly before resuming.'
+}).middleware();
+
 // File upload limiter: Photo uploads - 20 uploads per 15 minutes
 export const uploadRateLimiter = new MemoryRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -114,6 +121,7 @@ export default {
   authRateLimiter,
   passwordResetLimiter,
   accountCreationLimiter,
+  bulkProvisionLimiter,
   uploadRateLimiter,
   generalApiLimiter
 };

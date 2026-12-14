@@ -1,39 +1,56 @@
 import { Router } from 'express';
-import crypto from 'crypto';
+import multer from 'multer';
 import { supabaseAdmin, isSupabaseAdminReady } from '../config/supabaseAdmin.js';
 import { requireAuth, requireHodRole, getDeterministicStudentEmail } from '../middleware/authMiddleware.js';
-import { accountCreationLimiter, passwordResetLimiter } from '../middleware/rateLimiter.js';
+import { accountCreationLimiter, bulkProvisionLimiter, passwordResetLimiter } from '../middleware/rateLimiter.js';
+import { generateSecureTemporaryPassword } from '../utils/passwordGenerator.js';
+import { MAX_IMPORT_FILE_BYTES, parseBulkStudentFile } from '../utils/bulkFileParser.js';
+import {
+  getConfiguredMaxBatchSize,
+  buildBulkPreview,
+  provisionBulkStudents,
+  reconcileInconsistentStudent
+} from '../services/bulkStudentService.js';
+
+const bulkUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_IMPORT_FILE_BYTES },
+  fileFilter: (req, file, cb) => {
+    const name = String(file.originalname || '').toLowerCase().trim();
+    const okExt = name.endsWith('.csv') || name.endsWith('.xlsx');
+    if (!okExt) {
+      req.bulkFileError = 'Unsupported file format. Please upload a valid .csv or .xlsx file.';
+      return cb(null, false);
+    }
+    return cb(null, true);
+  }
+});
+
+function handleBulkFileUpload(req, res, next) {
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (!ct.includes('multipart/form-data')) {
+    return next();
+  }
+  bulkUpload.single('file')(req, res, (err) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({
+          success: false,
+          error: 'Uploaded CSV/XLSX file exceeds the maximum allowed size of 2 MB.'
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid file upload payload.'
+      });
+    }
+    return next();
+  });
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function isValidUUID(id) {
   return typeof id === 'string' && UUID_REGEX.test(id.trim());
-}
-
-function generateSecureTemporaryPassword() {
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const lower = 'abcdefghjkmnpqrstuvwxyz';
-  const numbers = '23456789';
-  const special = '!@#$%&*';
-  const all = upper + lower + numbers + special;
-
-  const bytes = crypto.randomBytes(12);
-  let pass = [
-    upper[bytes[0] % upper.length],
-    lower[bytes[1] % lower.length],
-    numbers[bytes[2] % numbers.length],
-    special[bytes[3] % special.length],
-  ];
-
-  for (let i = 4; i < 10; i++) {
-    pass.push(all[bytes[i] % all.length]);
-  }
-
-  for (let i = pass.length - 1; i > 0; i--) {
-    const j = bytes[i] % (i + 1);
-    [pass[i], pass[j]] = [pass[j], pass[i]];
-  }
-
-  return pass.join('');
 }
 
 const router = Router();
@@ -104,6 +121,14 @@ router.post('/students', accountCreationLimiter, async (req, res, next) => {
     });
 
     if (authError || !authData?.user) {
+      const msg = String(authError?.message || '').toLowerCase();
+      if (msg.includes('already registered') || msg.includes('already exists')) {
+        return res.status(409).json({
+          success: false,
+          code: 'INCONSISTENT_AUTH_ONLY',
+          error: `Authentication identity for Register Number "${cleanRegNo}" already exists without a student profile. Use Bulk Preview / Account Reconciliation to restore safely without overwriting passwords.`
+        });
+      }
       console.error('[HODService] Supabase Auth creation failed for student:', cleanRegNo, authError?.message);
       return res.status(500).json({
         success: false,
@@ -211,6 +236,147 @@ router.post('/students', accountCreationLimiter, async (req, res, next) => {
       }
     }
     console.error('[HODService] Unexpected student creation error:', err.message);
+    next(err);
+  }
+});
+
+/**
+ * GET /api/hod/students/bulk/config
+ * Returns configured batch limits and cohort metadata for HOD bulk provisioning UI.
+ */
+router.get('/students/bulk/config', async (req, res) => {
+  return res.json({
+    success: true,
+    maxBatchSize: getConfiguredMaxBatchSize(),
+    recommendedChunkSize: 15,
+    maxImportFileBytes: MAX_IMPORT_FILE_BYTES,
+    supportedFileExtensions: ['.csv', '.xlsx'],
+    cohorts: [
+      { year: 2, label: '2nd Year', batch: '2025 Batch', admissionYear: 2025, terms: [1, 2] },
+      { year: 3, label: '3rd Year', batch: '2024 Batch', admissionYear: 2024, terms: [1, 2] },
+      { year: 4, label: '4th Year', batch: '2023 Batch', admissionYear: 2023, terms: [1, 2] }
+    ]
+  });
+});
+
+/**
+ * POST /api/hod/students/bulk/preview
+ * Parses a Register Number range OR CSV/XLSX upload OR explicit Register Number list,
+ * validates format & duplicates, and classifies existing/inconsistent/new accounts
+ * without creating any users or mutating the database.
+ */
+router.post('/students/bulk/preview', bulkProvisionLimiter, handleBulkFileUpload, async (req, res, next) => {
+  try {
+    if (!isSupabaseAdminReady()) {
+      return res.status(500).json({ success: false, error: 'Database service unavailable.' });
+    }
+
+    if (req.bulkFileError) {
+      return res.status(400).json({ success: false, error: req.bulkFileError });
+    }
+
+    if (req.file) {
+      const parsed = parseBulkStudentFile(req.file.buffer, req.file.originalname, req.file.mimetype);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: parsed.error });
+      }
+      const preview = await buildBulkPreview({
+        mode: 'import',
+        entries: parsed.rows
+      });
+      if (!preview.success) {
+        return res.status(preview.statusCode || 400).json({ success: false, error: preview.error });
+      }
+      return res.json({ ...preview, fileType: parsed.fileType });
+    }
+
+    const { mode = 'range', startRegisterNumber, endRegisterNumber, registerNumbers, entries } = req.body || {};
+
+    if (mode === 'range') {
+      const preview = await buildBulkPreview({
+        mode: 'range',
+        startRegisterNumber,
+        endRegisterNumber
+      });
+      if (!preview.success) {
+        return res.status(preview.statusCode || 400).json({ success: false, error: preview.error });
+      }
+      return res.json(preview);
+    }
+
+    const listEntries = Array.isArray(entries) ? entries : registerNumbers;
+    const preview = await buildBulkPreview({
+      mode: 'import',
+      entries: listEntries
+    });
+    if (!preview.success) {
+      return res.status(preview.statusCode || 400).json({ success: false, error: preview.error });
+    }
+    return res.json(preview);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/hod/students/bulk/create
+ * Idempotent controlled-concurrency bulk student provisioning endpoint.
+ * Generates cryptographically secure unique temporary passwords and returns
+ * newly issued credentials ONCE for newly created accounts only.
+ */
+router.post('/students/bulk/create', bulkProvisionLimiter, async (req, res, next) => {
+  try {
+    if (!isSupabaseAdminReady()) {
+      return res.status(500).json({ success: false, error: 'Database service unavailable.' });
+    }
+
+    const { registerNumbers, cohort, concurrency } = req.body || {};
+    const result = await provisionBulkStudents({
+      registerNumbers,
+      cohort,
+      actorUserId: req.user.id,
+      concurrency
+    });
+
+    if (!result.success) {
+      return res.status(result.statusCode || 400).json({
+        success: false,
+        error: result.error
+      });
+    }
+
+    return res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/hod/students/reconcile
+ * Safely reconciles mismatched Auth-only or Profile-only records without creating duplicates.
+ */
+router.post('/students/reconcile', bulkProvisionLimiter, async (req, res, next) => {
+  try {
+    if (!isSupabaseAdminReady()) {
+      return res.status(500).json({ success: false, error: 'Database service unavailable.' });
+    }
+
+    const { registerNumber, cohort } = req.body || {};
+    const result = await reconcileInconsistentStudent({
+      registerNumber,
+      cohort,
+      actorUserId: req.user.id
+    });
+
+    if (!result.success) {
+      return res.status(result.statusCode || 400).json({
+        success: false,
+        error: result.error
+      });
+    }
+
+    return res.json(result);
+  } catch (err) {
     next(err);
   }
 });
@@ -1089,6 +1255,63 @@ router.post('/students/:id/reset-password', passwordResetLimiter, async (req, re
 });
 
 /**
+ * GET /api/hod/students/:id/dependencies
+ * Inspects academic records, campaign relationships, and photo presence
+ * prior to permanent deletion confirmation.
+ */
+router.get('/students/:id/dependencies', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!isValidUUID(id)) {
+      return res.status(400).json({ success: false, error: 'Invalid student ID format.' });
+    }
+
+    const { data: student, error } = await supabaseAdmin
+      .from('aiml_student_profiles')
+      .select(`
+        id,
+        user_id,
+        register_number,
+        full_name,
+        is_active,
+        profile_photo_path,
+        aiml_semester_records (id),
+        aiml_campaign_students (id)
+      `)
+      .eq('id', id)
+      .single();
+
+    if (error || !student) {
+      return res.status(404).json({ success: false, error: 'Student profile not found.' });
+    }
+
+    const semesterRecordCount = student.aiml_semester_records?.length || 0;
+    const campaignAssignmentCount = student.aiml_campaign_students?.length || 0;
+    const hasProfilePhoto = Boolean(student.profile_photo_path);
+    const canDeletePermanently = semesterRecordCount === 0 && campaignAssignmentCount === 0;
+
+    return res.json({
+      success: true,
+      data: {
+        id: student.id,
+        studentName: student.full_name || 'Profile Pending',
+        registerNumber: student.register_number,
+        isActive: Boolean(student.is_active),
+        semesterRecordCount,
+        campaignAssignmentCount,
+        hasProfilePhoto,
+        canDeletePermanently,
+        recommendation: canDeletePermanently
+          ? 'No historical academic records or campaign links exist. Safe to delete permanently with exact Register Number confirmation.'
+          : 'Historical academic records or campaign assignments exist. Permanent deletion is blocked; use Deactivate Student instead.'
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * PATCH /api/hod/students/:id/status
  * Administrative account deactivation / reactivation:
  * - Deactivate (isActive: false): blocks login, preserves all academic history & campaign data.
@@ -1101,10 +1324,11 @@ router.patch('/students/:id/status', async (req, res, next) => {
       return res.status(400).json({ success: false, error: 'Invalid student ID format.' });
     }
 
-    const { isActive } = req.body;
-    if (typeof isActive !== 'boolean') {
+    const rawActive = req.body?.isActive !== undefined ? req.body.isActive : req.body?.is_active;
+    if (typeof rawActive !== 'boolean') {
       return res.status(400).json({ success: false, error: 'isActive boolean flag is required in request body.' });
     }
+    const isActive = rawActive;
 
     const { data: student, error: fetchErr } = await supabaseAdmin
       .from('aiml_student_profiles')
@@ -1242,20 +1466,22 @@ router.delete('/students/:id', async (req, res, next) => {
       return res.status(500).json({ success: false, error: 'Failed to delete student database record.' });
     }
 
-    // 3. Delete role mapping in aiml_user_roles
-    try {
-      await supabaseAdmin
-        .from('aiml_user_roles')
-        .delete()
-        .eq('user_id', student.user_id);
-    } catch (e) {
-      // Non-fatal if role deletion fails or mock has no catch
-    }
+    // 3. Delete role mapping in aiml_user_roles (if Auth user linked)
+    if (student.user_id) {
+      try {
+        await supabaseAdmin
+          .from('aiml_user_roles')
+          .delete()
+          .eq('user_id', student.user_id);
+      } catch (e) {
+        // Non-fatal if role deletion fails or mock has no catch
+      }
 
-    // 4. Delete Supabase Auth account
-    const { error: authDelErr } = await supabaseAdmin.auth.admin.deleteUser(student.user_id);
-    if (authDelErr) {
-      console.warn('[HODService] Non-fatal auth user deletion note:', authDelErr.message);
+      // 4. Delete Supabase Auth account
+      const { error: authDelErr } = await supabaseAdmin.auth.admin.deleteUser(student.user_id);
+      if (authDelErr) {
+        console.warn('[HODService] Non-fatal auth user deletion note:', authDelErr.message);
+      }
     }
 
     // 5. Record audit event
