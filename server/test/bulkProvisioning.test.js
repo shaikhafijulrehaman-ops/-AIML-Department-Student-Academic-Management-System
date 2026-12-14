@@ -558,7 +558,7 @@ describe('Custom Alphanumeric Sequence & Bulk Student Account Provisioning Suite
     assert.equal(csvJson.summary.invalidCount, 1);
   });
 
-  test('6. Bulk creation issues unique cryptographic temporary passwords, enforces onboarding flags, never leaks passwords to logs, and supports login + password change', async () => {
+  test('6. Bulk creation sets default password equal to uppercase Register Number, enforces first-login change, and blocks keeping Register Number as permanent password', async () => {
     const createRes = await fetch(`${baseUrl}/api/hod/students/bulk/create`, {
       method: 'POST',
       headers: {
@@ -581,18 +581,9 @@ describe('Custom Alphanumeric Sequence & Bulk Student Account Provisioning Suite
     // Existing account password NOT overwritten
     assert.equal(mockUserPasswords[STUDENT_USER_ID], 'ExistingStrongPass#1');
 
-    // Temporary passwords unique, >= 12 chars, not derived from regNo
-    const passwords = json.createdCredentials.map((c) => c.temporaryPassword);
-    assert.notEqual(passwords[0], passwords[1]);
+    // Default initial password equals each student's uppercase Register Number
     for (const cred of json.createdCredentials) {
-      assert.ok(cred.temporaryPassword.length >= 12);
-      assert.ok(!cred.temporaryPassword.includes(cred.registerNumber));
-    }
-
-    // No plaintext password in audit logs
-    const serializedLogs = JSON.stringify(mockAuditLogs);
-    for (const pwd of passwords) {
-      assert.equal(serializedLogs.includes(pwd), false, 'Plaintext temporary password leaked into audit logs');
+      assert.equal(cred.temporaryPassword, cred.registerNumber);
     }
 
     // Verify DB profile fields & batch mapping (Year 2 -> 2025)
@@ -605,14 +596,13 @@ describe('Custom Alphanumeric Sequence & Bulk Student Account Provisioning Suite
     assert.equal(p02.admission_year, 2025);
     assert.equal(mockRoles[p02.user_id]?.role, 'student');
 
-    // Newly created student can log in with issued temporary password & is gated until password change
-    const cred02 = json.createdCredentials.find((c) => c.registerNumber === '24H71A6102');
+    // Newly created student can log in with their Register Number as default password
     const loginRes = await fetch(`${baseUrl}/api/auth/student-login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         registerNumber: '24H71A6102',
-        password: cred02.temporaryPassword
+        password: '24H71A6102'
       })
     });
     assert.equal(loginRes.status, 200);
@@ -625,7 +615,18 @@ describe('Custom Alphanumeric Sequence & Bulk Student Account Provisioning Suite
     });
     assert.equal(blockedRes.status, 403);
 
-    // Student changes initial password cleanly
+    // Rejects keeping Register Number as permanent password
+    const samePassRes = await fetch(`${baseUrl}/api/student/change-initial-password`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${loginJson.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ newPassword: '24H71A6102' })
+    });
+    assert.equal(samePassRes.status, 400);
+
+    // Student changes initial password to a distinct private password cleanly
     const changeRes = await fetch(`${baseUrl}/api/student/change-initial-password`, {
       method: 'POST',
       headers: {

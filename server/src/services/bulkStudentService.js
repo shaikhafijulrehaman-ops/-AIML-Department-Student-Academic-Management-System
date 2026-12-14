@@ -539,8 +539,10 @@ export async function provisionBulkStudents({
       };
     }
 
-    // Account is missing in both Auth and DB — proceed to provision
-    const temporaryPassword = generateSecureTemporaryPassword(12);
+    // Account is missing in both Auth and DB — proceed to provision.
+    // Default initial onboarding password matches the uppercase Register Number;
+    // must_change_password = true forces immediate change upon first login.
+    const temporaryPassword = regNo;
     const internalEmail = getDeterministicStudentEmail(regNo);
     let createdAuthUserId = null;
 

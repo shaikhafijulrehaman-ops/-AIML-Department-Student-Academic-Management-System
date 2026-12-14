@@ -282,6 +282,13 @@ router.post('/change-initial-password', requireAuth, passwordResetLimiter, async
       });
     }
 
+    if (newPassword.trim().toUpperCase() === String(profile.register_number || '').trim().toUpperCase()) {
+      return res.status(400).json({
+        success: false,
+        error: 'For your security, your new password cannot be the same as your Register Number.'
+      });
+    }
+
     // Step 4: Update password using standard Admin Auth API for verified req.user.id
     const { data: authData, error: authError } = await supabaseAdmin.auth.admin.updateUserById(
       req.user.id,

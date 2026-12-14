@@ -348,7 +348,7 @@ export default function BulkCreateStudentsView({ onBackToDirectory, onBatchCompl
     const stamp = new Date().toISOString().slice(0, 10);
     downloadCsvBlob(
       `AIML_Bulk_New_Student_Credentials_${stamp}.csv`,
-      ['Register Number', 'Temporary Password', 'Account Creation Status'],
+      ['Register Number', 'Default Initial Password', 'Account Creation Status'],
       createdCredentials.map((c) => [c.registerNumber, c.temporaryPassword, c.status || 'Created'])
     );
     setCredentialsDownloadedOnce(true);
@@ -512,17 +512,17 @@ export default function BulkCreateStudentsView({ onBackToDirectory, onBatchCompl
             </div>
           </div>
 
-          {/* One-time Security Warning & Credential Download */}
+          {/* Default Initial Password Policy & Export */}
           {createdCredentials.length > 0 && (
             <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 space-y-3">
               <div className="flex items-start gap-2.5 text-amber-950">
                 <ShieldAlert className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
                 <div className="text-xs space-y-1">
                   <p className="font-extrabold">
-                    These temporary credentials are displayed only once. Download and distribute them securely.
+                    Default Initial Password = Each Student&apos;s Register Number (First-Login Change Required)
                   </p>
                   <p className="text-amber-900">
-                    Temporary passwords are never stored in the database, audit logs, or browser storage. Only newly created accounts are included. If lost, use Reset Password in the Student Directory.
+                    Each newly created student logs in initially using their uppercase Register Number (e.g. 24H71A6154 &rarr; 24H71A6154) and is forced to set a new private password on first login.
                   </p>
                 </div>
               </div>
