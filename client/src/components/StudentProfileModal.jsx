@@ -25,7 +25,8 @@ import {
   ALL_SEMESTER_CONFIG,
   getSemesterCgpaDisplay,
   getSemesterUpdateStatus,
-  getStudentLatestAcademics
+  getStudentLatestAcademics,
+  getQualificationLabel
 } from '../utils/academicStatusUtils';
 import { getBatchLabel, normalizeAcademicYear } from '../utils/academicYearMapping';
 
@@ -335,7 +336,7 @@ export default function StudentProfileModal({
                 {/* Intermediate / Diploma Percentage */}
                 <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
                   <span className="text-[10px] uppercase font-bold text-slate-500 block truncate">
-                    {student.interType || 'Inter / Diploma'}
+                    {getQualificationLabel(student)}
                   </span>
                   <div className="mt-2">
                     {student.interPercentage !== undefined && student.interPercentage !== null ? (
@@ -346,7 +347,7 @@ export default function StudentProfileModal({
                       <span className="text-xs text-slate-400 italic">Not Provided</span>
                     )}
                     <span className="text-[10px] text-slate-500">
-                      Type: {student.interType || 'Not Provided'}
+                      Qualification Type: {getQualificationLabel(student)}
                     </span>
                   </div>
                 </div>

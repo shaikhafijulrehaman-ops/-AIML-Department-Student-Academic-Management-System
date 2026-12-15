@@ -47,10 +47,37 @@ import BulkCreateStudentsView from '../../components/BulkCreateStudentsView';
 import SemesterTrackingView from '../../components/SemesterTrackingView';
 import ErrorBoundary from '../../components/ErrorBoundary';
 import { useAuth } from '../../context/AuthContext';
-import { fetchStudentDependencies } from '../../services/api';
-import { getStudentLatestAcademics } from '../../utils/academicStatusUtils';
+import { exportHodDirectory, fetchStudentDependencies } from '../../services/api';
+import {
+  getMinApplicableSem,
+  getQualificationLabel,
+  getStudentLatestAcademics,
+  isDiplomaStudent
+} from '../../utils/academicStatusUtils';
 import { ACADEMIC_YEAR_TO_BATCH, getBatchLabel } from '../../utils/academicYearMapping';
 import { downloadExcelReport, downloadPdfReport, generateReportNaming } from '../../utils/reportExporter';
+
+const TERM_TO_SEM_NUMBER = {
+  '1-1': 1,
+  '1-2': 2,
+  '2-1': 3,
+  '2-2': 4,
+  '3-1': 5,
+  '3-2': 6,
+  '4-1': 7,
+  '4-2': 8,
+};
+
+const SEM_NUMBER_TO_TERM = {
+  1: '1-1',
+  2: '1-2',
+  3: '2-1',
+  4: '2-2',
+  5: '3-1',
+  6: '3-2',
+  7: '4-1',
+  8: '4-2',
+};
 import { useTheme } from '../../context/ThemeContext';
 import { THEMES } from '../../config/theme';
 
@@ -88,11 +115,13 @@ export default function AdminDashboardPage() {
   const [searchName, setSearchName] = useState('');
   const [searchRegNo, setSearchRegNo] = useState('');
   const [filterYear, setFilterYear] = useState('All');
+  const [filterBatch, setFilterBatch] = useState('All');
   const [filterSemester, setFilterSemester] = useState('All');
   const [filterLocation, setFilterLocation] = useState('All');
   const [filterOnboardingStatus, setFilterOnboardingStatus] = useState('All'); // 'All' | 'Profile Completed' | 'Profile Pending' | 'Inactive'
   const [filterBacklogStatus, setFilterBacklogStatus] = useState('All'); // 'All' | 'No Backlogs' | 'With Backlogs' | 'Not Provided'
   const [filterBacklogMin, setFilterBacklogMin] = useState('');
+  const [isExportingDirectory, setIsExportingDirectory] = useState(false);
 
   // Modal: Add Student Account
   const [isAddStudentOpen, setIsAddStudentOpen] = useState(false);
@@ -186,6 +215,7 @@ export default function AdminDashboardPage() {
     name: '',
     regNo: '',
     year: 'All',
+    batch: 'All',
     semester: 'All',
     location: 'All',
     status: 'All',
@@ -196,12 +226,47 @@ export default function AdminDashboardPage() {
     cgpa: { op: 'all', v1: '', v2: '' },
   });
 
+  // Synchronize filter control changes immediately with appliedFilters so the displayed
+  // directory table and PDF/Excel exports are always aligned with zero stale filter state.
+  const syncedFilters = useMemo(() => ({
+    name: searchName.trim(),
+    regNo: searchRegNo.trim(),
+    year: filterYear,
+    batch: filterBatch,
+    semester: filterSemester,
+    location: filterLocation,
+    status: filterOnboardingStatus,
+    backlogStatus: filterBacklogStatus,
+    backlogMin: filterBacklogMin,
+    ssc: { op: sscOp, v1: sscVal1, v2: sscVal2 },
+    inter: { op: interOp, v1: interVal1, v2: interVal2 },
+    cgpa: { op: cgpaOp, v1: cgpaVal1, v2: cgpaVal2 },
+  }), [
+    searchName,
+    searchRegNo,
+    filterYear,
+    filterBatch,
+    filterSemester,
+    filterLocation,
+    filterOnboardingStatus,
+    filterBacklogStatus,
+    filterBacklogMin,
+    sscOp, sscVal1, sscVal2,
+    interOp, interVal1, interVal2,
+    cgpaOp, cgpaVal1, cgpaVal2,
+  ]);
+
+  useEffect(() => {
+    setAppliedFilters(syncedFilters);
+  }, [syncedFilters]);
+
   // Calculate count of active filters for mobile badge
   const activeFilterCount = useMemo(() => {
     let count = 0;
     if (appliedFilters.name) count++;
     if (appliedFilters.regNo) count++;
     if (appliedFilters.year !== 'All') count++;
+    if (appliedFilters.batch !== 'All') count++;
     if (appliedFilters.semester !== 'All') count++;
     if (appliedFilters.location !== 'All') count++;
     if (appliedFilters.status !== 'All') count++;
@@ -218,24 +283,12 @@ export default function AdminDashboardPage() {
     const total = students.length;
     const completed = students.filter((s) => s.onboardingStatus === 'Profile Completed').length;
     const pending = students.filter((s) => s.onboardingStatus === 'Profile Pending').length;
-    const inactive = students.filter((s) => s.onboardingStatus === 'Inactive').length;
+    const inactive = students.filter((s) => s.studentStatus === 'Inactive' || s.is_active === false).length;
     return { total, completed, pending, inactive };
   }, [students]);
 
   const handleApplyFilters = () => {
-    setAppliedFilters({
-      name: searchName.trim(),
-      regNo: searchRegNo.trim(),
-      year: filterYear,
-      semester: filterSemester,
-      location: filterLocation,
-      status: filterOnboardingStatus,
-      backlogStatus: filterBacklogStatus,
-      backlogMin: filterBacklogMin,
-      ssc: { op: sscOp, v1: sscVal1, v2: sscVal2 },
-      inter: { op: interOp, v1: interVal1, v2: interVal2 },
-      cgpa: { op: cgpaOp, v1: cgpaVal1, v2: cgpaVal2 },
-    });
+    setAppliedFilters(syncedFilters);
     setIsMobileFilterOpen(false);
   };
 
@@ -260,6 +313,7 @@ export default function AdminDashboardPage() {
     setSearchName('');
     setSearchRegNo('');
     setFilterYear('All');
+    setFilterBatch('All');
     setFilterSemester('All');
     setFilterLocation('All');
     setFilterOnboardingStatus('All');
@@ -273,6 +327,7 @@ export default function AdminDashboardPage() {
       name: '',
       regNo: '',
       year: 'All',
+      batch: 'All',
       semester: 'All',
       location: 'All',
       status: 'All',
@@ -317,10 +372,12 @@ export default function AdminDashboardPage() {
     const nameQuery = searchName.trim().toLowerCase();
     const appliedReg = (appliedFilters.regNo || '').trim().toUpperCase();
     const appliedName = (appliedFilters.name || '').trim().toLowerCase();
+    const targetSemNum = TERM_TO_SEM_NUMBER[appliedFilters.semester] || null;
 
     return students.filter((s) => {
       if (!s) return false;
       const latest = getStudentLatestAcademics(s);
+      const minApplicable = getMinApplicableSem(s);
       const sReg = (s.registerNumber || '').toUpperCase();
       const sName = (s.name || '').toLowerCase();
 
@@ -340,11 +397,15 @@ export default function AdminDashboardPage() {
         return false;
       }
 
-      // Onboarding Status Filter
+      // Onboarding / Account Status Filter
       if (appliedFilters.status !== 'All') {
-        const studentStatus = s.onboardingStatus || (s.name && s.year !== 'Not Provided' ? 'Profile Completed' : 'Profile Pending');
-        if (studentStatus !== appliedFilters.status) {
-          return false;
+        if (appliedFilters.status === 'Inactive') {
+          if (s.studentStatus !== 'Inactive' && s.is_active !== false) return false;
+        } else {
+          const studentStatus = s.onboardingStatus || (s.name && s.year !== 'Not Provided' ? 'Profile Completed' : 'Profile Pending');
+          if (studentStatus !== appliedFilters.status) {
+            return false;
+          }
         }
       }
 
@@ -352,11 +413,15 @@ export default function AdminDashboardPage() {
       if (appliedFilters.year !== 'All' && s.year !== appliedFilters.year) {
         return false;
       }
-      if (appliedFilters.semester !== 'All' && latest.latestSemester !== appliedFilters.semester) {
+      if (appliedFilters.batch !== 'All' && s.batch !== appliedFilters.batch) {
         return false;
       }
-      if (appliedFilters.location !== 'All' && s.location !== appliedFilters.location) {
+      if (targetSemNum && latest.latestSemesterNumber !== targetSemNum) {
         return false;
+      }
+      if (appliedFilters.location !== 'All') {
+        const sLoc = String(s.location || '').trim().toLowerCase();
+        if (sLoc !== appliedFilters.location.trim().toLowerCase()) return false;
       }
 
       // Backlog Status Filter
@@ -388,9 +453,11 @@ export default function AdminDashboardPage() {
 
       // If a specific semester is chosen, compare that semester's CGPA; otherwise evaluate latest completed CGPA
       let targetCgpa = null;
-      if (appliedFilters.semester !== 'All') {
-        const semRec = (s.semesterRecords || []).find((r) => r.term === appliedFilters.semester && r.cgpa !== null && r.status === 'Updated');
-        targetCgpa = semRec ? semRec.cgpa : null;
+      if (targetSemNum) {
+        const semRec = (s.semesterRecords || []).find(
+          (r) => Number(r.semNumber ?? r.semesterNumber) === targetSemNum && r.cgpa !== null && r.status === 'Updated'
+        );
+        targetCgpa = (semRec && targetSemNum >= minApplicable) ? semRec.cgpa : null;
       } else {
         targetCgpa = latest.latestCgpa;
       }
@@ -407,9 +474,16 @@ export default function AdminDashboardPage() {
   // ==========================================
   const totalSavedSemesterRecords = useMemo(() => {
     return students.reduce((acc, s) => {
-      const validCount = (s.semesterRecords || []).filter(
-        (r) => r.cgpa !== null && r.cgpa !== undefined && !isNaN(Number(r.cgpa))
-      ).length;
+      const minSem = getMinApplicableSem(s);
+      const validCount = (s.semesterRecords || []).filter((r) => {
+        const semNum = Number(r.semNumber ?? r.semesterNumber ?? TERM_TO_SEM_NUMBER[r.term]);
+        return (
+          r.cgpa !== null &&
+          r.cgpa !== undefined &&
+          !isNaN(Number(r.cgpa)) &&
+          (isNaN(semNum) || semNum >= minSem)
+        );
+      }).length;
       return acc + validCount;
     }, 0);
   }, [students]);
@@ -428,18 +502,21 @@ export default function AdminDashboardPage() {
       pool = pool.filter((s) => s.year === analyticsYear);
     }
 
-    // Gather completed semester entries
+    // Gather completed applicable semester entries (excluding Sem 1 & 2 for Diploma lateral-entry)
     const semEntries = [];
     pool.forEach((s) => {
+      const minSem = getMinApplicableSem(s);
       (s.semesterRecords || []).forEach((r) => {
-        if (r.cgpa !== null && r.status === 'Updated') {
-          if (analyticsSemester === 'All' || r.term === analyticsSemester) {
+        const semNum = Number(r.semNumber ?? r.semesterNumber ?? TERM_TO_SEM_NUMBER[r.term]);
+        const normalizedTerm = SEM_NUMBER_TO_TERM[semNum] || r.term;
+        if (r.cgpa !== null && r.cgpa !== undefined && r.status === 'Updated' && (!isNaN(semNum) ? semNum >= minSem : true)) {
+          if (analyticsSemester === 'All' || normalizedTerm === analyticsSemester) {
             semEntries.push({
               studentName: s.name,
               registerNumber: s.registerNumber,
               year: s.year,
-              term: r.term,
-              cgpa: r.cgpa,
+              term: normalizedTerm,
+              cgpa: Number(r.cgpa),
             });
           }
         }
@@ -450,7 +527,6 @@ export default function AdminDashboardPage() {
       return { hasRecords: false };
     }
 
-    // Calculations strictly derived from available demo records
     const totalCgpa = semEntries.reduce((acc, cur) => acc + cur.cgpa, 0);
     const avgCgpa = totalCgpa / semEntries.length;
 
@@ -498,67 +574,182 @@ export default function AdminDashboardPage() {
 
   // ==========================================
   // MANDATORY DOWNLOADABLE REPORTS HANDLERS
+  // (Text & Academic Data Only - Zero Photos/URLs/Auth IDs)
   // ==========================================
-  const directoryColumns = [
-    { header: 'Student Name', accessor: 'name' },
-    { header: 'Register Number', accessor: 'registerNumber' },
-    { header: 'Location', accessor: 'location' },
-    { header: 'Year', accessor: 'year' },
-    { header: 'Current Term', accessor: 'term' },
-    { 
-      header: 'Backlog Status', 
-      accessor: s => {
-        if (s.hasBacklogs === false || s.has_backlogs === false) return 'No Backlogs';
-        if (s.hasBacklogs === true || s.has_backlogs === true) {
-          const count = s.backlogCount ?? s.backlog_count ?? 1;
-          return `${count} Backlog${count > 1 ? 's' : ''}`;
-        }
-        return 'Not Provided';
-      },
+  const formatPdfSemCell = (val) => {
+    if (val === 'Not Applicable – Lateral Entry') return 'N/A (Lateral)';
+    if (typeof val === 'number' && !isNaN(val)) return val.toFixed(2);
+    return val ?? '—';
+  };
+
+  const directoryPdfColumns = [
+    { header: 'Student Name', accessor: 'fullName' },
+    { header: 'Reg No', accessor: 'registerNumber' },
+    { header: 'Year', accessor: 'academicYear', align: 'center' },
+    { header: 'Batch', accessor: 'batch', align: 'center' },
+    { header: 'Term', accessor: 'currentTerm', align: 'center' },
+    { header: 'Qualification', accessor: 'qualificationType', align: 'center' },
+    {
+      header: 'SSC %',
+      accessor: r => (r.sscPercentage !== null && r.sscPercentage !== undefined && !isNaN(Number(r.sscPercentage)))
+        ? `${Number(r.sscPercentage).toFixed(2)}%`
+        : 'Not Provided',
       align: 'center'
     },
-    { 
-      header: 'Backlog Count', 
-      accessor: s => {
-        if (s.hasBacklogs === false || s.has_backlogs === false) return 0;
-        if (s.hasBacklogs === true || s.has_backlogs === true) return s.backlogCount ?? s.backlog_count ?? 1;
-        return '—';
-      },
+    {
+      header: 'Qual %',
+      accessor: r => (r.qualificationPercentage !== null && r.qualificationPercentage !== undefined && !isNaN(Number(r.qualificationPercentage)))
+        ? `${Number(r.qualificationPercentage).toFixed(2)}%`
+        : 'Not Provided',
       align: 'center'
     },
-    { header: 'SSC %', accessor: s => `${s.sscPercentage}%`, align: 'center' },
-    { header: 'Inter/Diploma %', accessor: s => `${s.interPercentage}% (${s.interType})`, align: 'center' },
-    { header: 'Latest Sem', accessor: s => getStudentLatestAcademics(s).latestSemester, align: 'center' },
-    { header: 'Latest CGPA', accessor: s => getStudentLatestAcademics(s).latestCgpa?.toFixed(2) || '—', align: 'center' },
+    { header: 'Backlogs', accessor: 'backlogStatus', align: 'center' },
+    { header: '1-1', accessor: r => formatPdfSemCell(r.sem1), align: 'center' },
+    { header: '1-2', accessor: r => formatPdfSemCell(r.sem2), align: 'center' },
+    { header: '2-1', accessor: r => formatPdfSemCell(r.sem3), align: 'center' },
+    { header: '2-2', accessor: r => formatPdfSemCell(r.sem4), align: 'center' },
+    { header: '3-1', accessor: r => formatPdfSemCell(r.sem5), align: 'center' },
+    { header: '3-2', accessor: r => formatPdfSemCell(r.sem6), align: 'center' },
+    { header: '4-1', accessor: r => formatPdfSemCell(r.sem7), align: 'center' },
+    { header: '4-2', accessor: r => formatPdfSemCell(r.sem8), align: 'center' },
+    { header: 'Latest CGPA', accessor: r => (typeof r.latestCgpa === 'number' ? r.latestCgpa.toFixed(2) : (r.latestCgpa ?? 'Not Provided')), align: 'center' },
+    { header: 'Profile', accessor: 'profileCompletionStatus', align: 'center' },
   ];
 
-  // 1. Complete Student Directory
-  const handleDownloadCompleteDirectory = (format) => {
-    const naming = generateReportNaming({ type: 'complete_directory' });
-    const params = {
-      title: naming.title,
-      filename: naming.filename,
-      filtersDescription: naming.filtersDescription,
-      columns: directoryColumns,
-      data: students,
-    };
-    if (format === 'excel') downloadExcelReport(params);
-    else downloadPdfReport(params);
+  const directoryExcelColumns = [
+    { header: 'Student Name', accessor: 'fullName' },
+    { header: 'Register Number', accessor: 'registerNumber' },
+    { header: 'Academic Year', accessor: 'academicYear' },
+    { header: 'Batch', accessor: 'batch' },
+    { header: 'Current Term', accessor: 'currentTerm' },
+    { header: 'Qualification Type', accessor: 'qualificationType' },
+    {
+      header: 'SSC Percentage',
+      accessor: r => (r.sscPercentage !== null && r.sscPercentage !== undefined && !isNaN(Number(r.sscPercentage)))
+        ? Number(Number(r.sscPercentage).toFixed(2))
+        : 'Not Provided'
+    },
+    {
+      header: 'Inter / Diploma Percentage',
+      accessor: r => (r.qualificationPercentage !== null && r.qualificationPercentage !== undefined && !isNaN(Number(r.qualificationPercentage)))
+        ? Number(Number(r.qualificationPercentage).toFixed(2))
+        : 'Not Provided'
+    },
+    { header: 'Backlog Status', accessor: 'backlogStatus' },
+    { header: 'Backlog Count', accessor: 'backlogCount' },
+    { header: 'Semester 1-1 CGPA', accessor: 'sem1' },
+    { header: 'Semester 1-2 CGPA', accessor: 'sem2' },
+    { header: 'Semester 2-1 CGPA', accessor: 'sem3' },
+    { header: 'Semester 2-2 CGPA', accessor: 'sem4' },
+    { header: 'Semester 3-1 CGPA', accessor: 'sem5' },
+    { header: 'Semester 3-2 CGPA', accessor: 'sem6' },
+    { header: 'Semester 4-1 CGPA', accessor: 'sem7' },
+    { header: 'Semester 4-2 CGPA', accessor: 'sem8' },
+    { header: 'Latest Completed Semester', accessor: 'latestCompletedSemester' },
+    { header: 'Latest CGPA', accessor: r => (typeof r.latestCgpa === 'number' ? Number(r.latestCgpa.toFixed(2)) : (r.latestCgpa ?? 'Not Provided')) },
+    { header: 'Profile Completion Status', accessor: 'profileCompletionStatus' },
+    { header: 'Account Status', accessor: 'accountStatus' },
+    { header: 'Location', accessor: 'location' },
+  ];
+
+  const buildBackendExportParams = (filtersState) => {
+    const query = {};
+    if (filtersState.name) query.searchName = filtersState.name;
+    if (filtersState.regNo) query.searchRegNo = filtersState.regNo;
+
+    if (filtersState.status === 'Profile Completed') {
+      query.completion = 'completed';
+    } else if (filtersState.status === 'Profile Pending') {
+      query.completion = 'pending';
+    } else if (filtersState.status === 'Inactive') {
+      query.status = 'inactive';
+    }
+
+    if (filtersState.year && filtersState.year !== 'All') {
+      const yDigit = String(filtersState.year).replace(/\D/g, '');
+      if (yDigit) query.year = yDigit;
+    }
+    if (filtersState.batch && filtersState.batch !== 'All') {
+      const bDigit = String(filtersState.batch).replace(/\D/g, '');
+      if (bDigit) query.batch = bDigit;
+    }
+    if (filtersState.semester && filtersState.semester !== 'All') {
+      query.semester = filtersState.semester;
+    }
+    if (filtersState.location && filtersState.location !== 'All') {
+      query.location = filtersState.location;
+    }
+    if (filtersState.backlogStatus && filtersState.backlogStatus !== 'All') {
+      query.backlogStatus = filtersState.backlogStatus;
+    }
+    if (filtersState.backlogMin) {
+      query.minBacklogs = filtersState.backlogMin;
+    }
+    if (filtersState.ssc?.op && filtersState.ssc.op !== 'all' && filtersState.ssc.v1) {
+      query.sscOp = filtersState.ssc.op;
+      query.sscV1 = filtersState.ssc.v1;
+      if (filtersState.ssc.v2) query.sscV2 = filtersState.ssc.v2;
+    }
+    if (filtersState.inter?.op && filtersState.inter.op !== 'all' && filtersState.inter.v1) {
+      query.interOp = filtersState.inter.op;
+      query.interV1 = filtersState.inter.v1;
+      if (filtersState.inter.v2) query.interV2 = filtersState.inter.v2;
+    }
+    if (filtersState.cgpa?.op && filtersState.cgpa.op !== 'all' && filtersState.cgpa.v1) {
+      query.cgpaOp = filtersState.cgpa.op;
+      query.cgpaV1 = filtersState.cgpa.v1;
+      if (filtersState.cgpa.v2) query.cgpaV2 = filtersState.cgpa.v2;
+    }
+    return query;
   };
 
-  // 2. Filtered Student List
-  const handleDownloadFilteredDirectory = (format) => {
-    const naming = generateReportNaming({ type: 'filtered_directory', appliedFilters });
-    const params = {
-      title: naming.title,
-      filename: naming.filename,
-      filtersDescription: naming.filtersDescription,
-      columns: directoryColumns,
-      data: filteredStudents,
-    };
-    if (format === 'excel') downloadExcelReport(params);
-    else downloadPdfReport(params);
+  const handleDownloadDirectoryExport = async (mode, format) => {
+    if (isExportingDirectory) return;
+    setIsExportingDirectory(true);
+    try {
+      const activeSnapshot = {
+        ...appliedFilters,
+        name: searchName.trim(),
+        regNo: searchRegNo.trim(),
+      };
+      const isFiltered = mode === 'filtered';
+      const queryParams = isFiltered ? buildBackendExportParams(activeSnapshot) : {};
+      const res = await exportHodDirectory(queryParams);
+      const exportRows = res?.data || [];
+
+      const naming = isFiltered
+        ? generateReportNaming({ type: 'filtered_directory', appliedFilters: activeSnapshot })
+        : generateReportNaming({ type: 'complete_directory' });
+
+      const reportPayload = {
+        title: naming.title,
+        filename: naming.filename,
+        filtersDescription: naming.filtersDescription,
+        columns: format === 'excel' ? directoryExcelColumns : directoryPdfColumns,
+        data: exportRows,
+      };
+
+      if (format === 'excel') {
+        downloadExcelReport(reportPayload);
+      } else {
+        downloadPdfReport(reportPayload);
+      }
+      showToast(
+        `${isFiltered ? 'Filtered' : 'Complete'} ${format === 'excel' ? 'Excel' : 'PDF'} report exported (${exportRows.length} student${exportRows.length === 1 ? '' : 's'}).`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err?.message || 'Failed to generate filtered export from server.', 'error');
+    } finally {
+      setIsExportingDirectory(false);
+    }
   };
+
+  // 1. Complete Student Directory
+  const handleDownloadCompleteDirectory = (format) => handleDownloadDirectoryExport('complete', format);
+
+  // 2. Filtered Student List
+  const handleDownloadFilteredDirectory = (format) => handleDownloadDirectoryExport('filtered', format);
 
   const handleLogout = () => {
     logout();
@@ -1320,6 +1511,24 @@ export default function AdminDashboardPage() {
                   </select>
                 </div>
 
+                {/* Filter by Batch */}
+                <div>
+                  <label htmlFor="filter-batch" className="block font-bold text-slate-700 mb-1">
+                    Batch
+                  </label>
+                  <select
+                    id="filter-batch"
+                    value={filterBatch}
+                    onChange={(e) => setFilterBatch(e.target.value)}
+                    className="w-full p-2 rounded-xl border border-slate-300 bg-white text-slate-800 outline-none focus:ring-1 focus:ring-[#4A192B]"
+                  >
+                    <option value="All">All Batches</option>
+                    <option value="2025 Batch">2025 Batch</option>
+                    <option value="2024 Batch">2024 Batch</option>
+                    <option value="2023 Batch">2023 Batch</option>
+                  </select>
+                </div>
+
                 {/* Filter by Semester */}
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
@@ -1483,43 +1692,47 @@ export default function AdminDashboardPage() {
                     <span className="text-[10px] font-bold text-slate-500 uppercase px-1">Complete:</span>
                     <button
                       type="button"
+                      disabled={isExportingDirectory}
                       onClick={() => handleDownloadCompleteDirectory('pdf')}
-                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold border border-rose-200 transition-colors cursor-pointer flex items-center gap-1"
-                      title="Download Complete Student Directory PDF"
+                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 text-xs font-bold border border-rose-200 transition-colors cursor-pointer flex items-center gap-1"
+                      title="Download Complete Student Directory PDF (Text & Academic Data Only)"
                     >
                       <FileText className="w-3.5 h-3.5 text-rose-600" />
-                      <span>PDF</span>
+                      <span>{isExportingDirectory ? 'Exporting...' : 'PDF'}</span>
                     </button>
                     <button
                       type="button"
+                      disabled={isExportingDirectory}
                       onClick={() => handleDownloadCompleteDirectory('excel')}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold border border-emerald-200 transition-colors cursor-pointer flex items-center gap-1"
-                      title="Download Complete Student Directory Excel"
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold border border-emerald-200 transition-colors cursor-pointer flex items-center gap-1"
+                      title="Download Complete Student Directory Excel (Text & Academic Data Only)"
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Excel</span>
+                      <span>{isExportingDirectory ? 'Exporting...' : 'Excel'}</span>
                     </button>
                   </div>
 
                   <div className="flex items-center gap-1.5 p-1 rounded-xl bg-white border border-slate-200 shadow-xs">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase px-1">Filtered:</span>
+                    <span className="text-[10px] font-bold text-slate-500 uppercase px-1">Filtered ({filteredStudents.length}):</span>
                     <button
                       type="button"
+                      disabled={isExportingDirectory}
                       onClick={() => handleDownloadFilteredDirectory('pdf')}
-                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold border border-rose-200 transition-colors cursor-pointer flex items-center gap-1"
-                      title="Download Filtered Student List PDF"
+                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 text-xs font-bold border border-rose-200 transition-colors cursor-pointer flex items-center gap-1"
+                      title="Download Filtered Student List PDF (Exact Filtered Records Only)"
                     >
                       <FileText className="w-3.5 h-3.5 text-rose-600" />
-                      <span>PDF</span>
+                      <span>{isExportingDirectory ? 'Exporting...' : 'PDF'}</span>
                     </button>
                     <button
                       type="button"
+                      disabled={isExportingDirectory}
                       onClick={() => handleDownloadFilteredDirectory('excel')}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold border border-emerald-200 transition-colors cursor-pointer flex items-center gap-1"
-                      title="Download Filtered Student List Excel"
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold border border-emerald-200 transition-colors cursor-pointer flex items-center gap-1"
+                      title="Download Filtered Student List Excel (Exact Filtered Records Only)"
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Excel</span>
+                      <span>{isExportingDirectory ? 'Exporting...' : 'Excel'}</span>
                     </button>
                   </div>
                 </div>

@@ -164,7 +164,7 @@ export async function requirePasswordChanged(req, res, next) {
 
     const { data: profile, error } = await supabaseAdmin
       .from('aiml_student_profiles')
-      .select('id, user_id, register_number, full_name, current_year, current_term, is_active, must_change_password, is_profile_completed')
+      .select('id, user_id, register_number, full_name, current_year, current_term, qualification_type, is_active, must_change_password, is_profile_completed')
       .eq('user_id', req.user.id)
       .single();
 
@@ -668,13 +668,21 @@ router.post('/complete-profile', requireAuth, async (req, res, next) => {
       const effectiveYear = updatedProfile.current_year ?? profile.current_year;
       const effectiveTerm = updatedProfile.current_term ?? profile.current_term;
       const maxCompletedSem = ((effectiveYear - 1) * 2) + effectiveTerm - 1;
+      const minApplicableSem = qualificationType === 'diploma' ? 3 : 1;
 
       const recordsToUpsert = [];
       for (const rec of req.body.semesterRecords) {
         const semNum = parseInt(rec.semesterNumber ?? rec.semNumber ?? (String(rec.term || '').replace(/\D/g, '')), 10);
-        if (!isNaN(semNum) && semNum >= 1 && semNum <= maxCompletedSem) {
-          const rawCgpa = rec.cgpa ?? rec.cumulativeCgpa;
-          if (rawCgpa !== null && rawCgpa !== undefined && rawCgpa !== '') {
+        const rawCgpa = rec.cgpa ?? rec.cumulativeCgpa;
+        const hasValue = rawCgpa !== null && rawCgpa !== undefined && rawCgpa !== '';
+        if (!isNaN(semNum) && semNum < minApplicableSem && hasValue) {
+          return res.status(400).json({
+            success: false,
+            error: `Semester ${semNum} is not applicable for Diploma / Polytechnic lateral-entry students. B.Tech CGPA records start from Semester 3 (2-1).`
+          });
+        }
+        if (!isNaN(semNum) && semNum >= minApplicableSem && semNum <= maxCompletedSem) {
+          if (hasValue) {
             const cgpaNum = parseFloat(rawCgpa);
             if (!isNaN(cgpaNum) && cgpaNum >= 0 && cgpaNum <= 10) {
               recordsToUpsert.push({
@@ -1068,8 +1076,17 @@ router.put('/profile', requireAuth, async (req, res, next) => {
     }
 
     if (req.body.qualificationType !== undefined || req.body.qualification_type !== undefined || req.body.interType !== undefined) {
-      const qVal = (req.body.qualificationType ?? req.body.qualification_type ?? req.body.interType ?? '').toString().toLowerCase().trim();
-      if (qVal) updatePayload.qualification_type = qVal;
+      const rawQ = (req.body.qualificationType ?? req.body.qualification_type ?? req.body.interType ?? '').toString().toLowerCase().trim();
+      if (rawQ) {
+        const normalizedQ = rawQ.includes('diploma') ? 'diploma' : (rawQ.includes('inter') ? 'intermediate' : rawQ);
+        if (!['intermediate', 'diploma'].includes(normalizedQ)) {
+          return res.status(400).json({
+            success: false,
+            error: 'Valid qualificationType (intermediate or diploma) is required.'
+          });
+        }
+        updatePayload.qualification_type = normalizedQ;
+      }
     }
 
     if (req.body.intermediatePercentage !== undefined || req.body.intermediate_percentage !== undefined || req.body.interPercentage !== undefined) {
@@ -1141,6 +1158,8 @@ router.put('/profile', requireAuth, async (req, res, next) => {
       const effectiveYear = updatedProfile.current_year ?? profile.current_year;
       const effectiveTerm = updatedProfile.current_term ?? profile.current_term;
       const maxCompletedSem = ((effectiveYear - 1) * 2) + effectiveTerm - 1;
+      const effectiveQualType = String(updatedProfile.qualification_type ?? profile.qualification_type ?? 'intermediate').toLowerCase();
+      const minApplicableSem = effectiveQualType.includes('diploma') ? 3 : 1;
 
       const recordsToUpsert = [];
       for (const rec of req.body.semesterRecords) {
@@ -1148,6 +1167,12 @@ router.put('/profile', requireAuth, async (req, res, next) => {
         if (!isNaN(semNum) && semNum >= 1 && semNum <= 8) {
           const rawCgpa = rec.cgpa ?? rec.cumulativeCgpa;
           if (rawCgpa !== null && rawCgpa !== undefined && rawCgpa !== '') {
+            if (semNum < minApplicableSem) {
+              return res.status(400).json({
+                success: false,
+                error: `Semester ${semNum} is not applicable for Diploma / Polytechnic lateral-entry students. B.Tech CGPA records begin from Semester 3 (2-1).`
+              });
+            }
             const cgpaNum = parseFloat(rawCgpa);
             if (isNaN(cgpaNum) || cgpaNum < 0 || cgpaNum > 10) {
               return res.status(400).json({
@@ -1277,6 +1302,15 @@ router.post('/records', requireAuth, requirePasswordChanged, requireProfileCompl
       return res.status(400).json({
         success: false,
         error: 'Cumulative CGPA must be a valid number between 0.00 and 10.00.'
+      });
+    }
+
+    // Lateral-entry applicability rule: Diploma students begin B.Tech from Semester 3 onwards
+    const qualType = String(profile.qualification_type || '').toLowerCase();
+    if (qualType.includes('diploma') && semNum < 3) {
+      return res.status(400).json({
+        success: false,
+        error: `Semester ${semNum} is not applicable for Diploma / Polytechnic lateral-entry students. B.Tech CGPA records begin from Semester 3 (2-1).`
       });
     }
 

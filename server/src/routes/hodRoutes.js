@@ -467,15 +467,7 @@ router.get('/students', async (req, res, next) => {
       });
     }
 
-    let filtered = students || [];
-    if (search && typeof search === 'string' && search.trim().length > 0) {
-      const termLower = search.trim().toLowerCase();
-      filtered = filtered.filter(s =>
-        (s.register_number && s.register_number.toLowerCase().includes(termLower)) ||
-        (s.full_name && s.full_name.toLowerCase().includes(termLower)) ||
-        (s.location && s.location.toLowerCase().includes(termLower))
-      );
-    }
+    let filtered = filterDirectoryStudents(students || [], req.query);
 
     const totalCount = filtered.length;
     let paginated = filtered;
@@ -525,6 +517,62 @@ router.get('/students', async (req, res, next) => {
       totalPages: limitNum ? Math.ceil(totalCount / limitNum) : 1,
       data: studentsWithUrls,
       students: studentsWithUrls
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/hod/students/export
+ * Secure HOD Student Directory Export Endpoint:
+ * - Applies the exact same filter & search criteria as the Student Directory across ALL pages.
+ * - Never includes photos, avatars, image URLs, storage paths, passwords, or auth IDs.
+ * - Respects Diploma lateral-entry semester rules (Semesters 1 & 2 Not Applicable).
+ */
+router.get('/students/export', async (req, res, next) => {
+  try {
+    const { data: students, error } = await supabaseAdmin
+      .from('aiml_student_profiles')
+      .select(`
+        id,
+        register_number,
+        full_name,
+        location,
+        current_year,
+        current_term,
+        qualification_type,
+        ssc_percentage,
+        intermediate_percentage,
+        admission_year,
+        has_backlogs,
+        backlog_count,
+        is_active,
+        is_profile_completed,
+        aiml_semester_records (
+          id,
+          semester_number,
+          cumulative_cgpa,
+          updated_at
+        )
+      `)
+      .order('register_number', { ascending: true });
+
+    if (error) {
+      console.error('[HODService] Error fetching students for directory export:', error.message);
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to generate student directory export.'
+      });
+    }
+
+    const matched = filterDirectoryStudents(students || [], req.query);
+    const exportRows = matched.map(formatDirectoryExportRow);
+
+    return res.json({
+      success: true,
+      count: exportRows.length,
+      data: exportRows
     });
   } catch (err) {
     next(err);
@@ -599,6 +647,270 @@ const YEAR_TO_BATCH_YEAR = Object.freeze({
   4: 2023
 });
 
+const YEAR_TO_DISPLAY = Object.freeze({
+  2: '2nd Year',
+  3: '3rd Year',
+  4: '4th Year'
+});
+
+function isDiplomaProfile(student) {
+  return String(student?.qualification_type || student?.qualificationType || '').trim().toLowerCase().includes('diploma');
+}
+
+function parseTermToSemNumber(termStr) {
+  if (!termStr || termStr === 'All') return null;
+  const s = String(termStr).trim();
+  if (s.includes('-')) {
+    const [y, t] = s.split('-').map((n) => parseInt(n, 10));
+    if (!isNaN(y) && !isNaN(t)) return ((y - 1) * 2) + t;
+  }
+  const num = parseInt(s.replace(/\D/g, ''), 10);
+  return !isNaN(num) && num >= 1 && num <= 8 ? num : null;
+}
+
+function computeLatestProfileAcademics(student) {
+  const yearNum = student?.current_year ? Number(student.current_year) : null;
+  const termNum = student?.current_term ? Number(student.current_term) : null;
+  const maxCompletedSem = (yearNum && yearNum >= 2 && termNum) ? ((yearNum - 1) * 2) + termNum - 1 : 0;
+  const minApplicableSem = isDiplomaProfile(student) ? 3 : 1;
+
+  const validRecs = (student?.aiml_semester_records || [])
+    .map((r) => ({
+      semNum: Number(r.semester_number),
+      cgpa: r.cumulative_cgpa !== null && r.cumulative_cgpa !== undefined && r.cumulative_cgpa !== ''
+        ? Number(r.cumulative_cgpa)
+        : null
+    }))
+    .filter((r) => !isNaN(r.semNum) && r.semNum >= minApplicableSem && r.semNum <= maxCompletedSem && r.cgpa !== null && !isNaN(r.cgpa) && r.cgpa >= 0)
+    .sort((a, b) => a.semNum - b.semNum);
+
+  if (validRecs.length === 0) {
+    return { latestSem: null, latestSemTerm: null, latestCgpa: null, maxCompletedSem, minApplicableSem };
+  }
+  const last = validRecs[validRecs.length - 1];
+  return {
+    latestSem: last.semNum,
+    latestSemTerm: SEMESTER_TERM_LABELS[last.semNum]?.replace('Semester ', '') || null,
+    latestCgpa: Math.round(last.cgpa * 100) / 100,
+    maxCompletedSem,
+    minApplicableSem
+  };
+}
+
+function evalComparisonFilter(val, op, v1, v2) {
+  if (!op || op === 'all' || v1 === undefined || v1 === null || String(v1).trim() === '') return true;
+  if (val === null || val === undefined || val === '') return false;
+  const num = parseFloat(val);
+  const n1 = parseFloat(v1);
+  if (isNaN(num) || isNaN(n1)) return true;
+  if (op === 'gt') return num > n1;
+  if (op === 'lt') return num < n1;
+  if (op === 'eq') return Math.abs(num - n1) < 0.01;
+  if (op === 'between') {
+    const n2 = parseFloat(v2);
+    if (isNaN(n2)) return num >= n1;
+    const lo = Math.min(n1, n2);
+    const hi = Math.max(n1, n2);
+    return num >= lo && num <= hi;
+  }
+  return true;
+}
+
+function filterDirectoryStudents(students = [], query = {}) {
+  const {
+    search,
+    searchName,
+    searchRegNo,
+    year,
+    batch,
+    term,
+    semester,
+    status,
+    completion,
+    backlogStatus,
+    minBacklogs,
+    maxBacklogs,
+    location,
+    sscOp,
+    sscV1,
+    sscV2,
+    interOp,
+    interV1,
+    interV2,
+    cgpaOp,
+    cgpaV1,
+    cgpaV2
+  } = query;
+
+  const generalSearch = (search && typeof search === 'string') ? search.trim().toLowerCase() : '';
+  const nameSearch = (searchName && typeof searchName === 'string') ? searchName.trim().toLowerCase() : '';
+  const regSearch = (searchRegNo && typeof searchRegNo === 'string') ? searchRegNo.trim().toUpperCase() : '';
+
+  const yearFilterNum = (year && year !== 'All') ? parseInt(String(year).replace(/\D/g, ''), 10) : null;
+  const batchFilterNum = (batch && batch !== 'All') ? parseInt(String(batch).replace(/\D/g, ''), 10) : null;
+  const targetSemNum = parseTermToSemNumber(semester);
+  const locLower = (location && location !== 'All') ? String(location).trim().toLowerCase() : '';
+
+  let termFilterYear = null;
+  let termFilterNum = null;
+  if (term && term !== 'All') {
+    const ts = String(term).trim();
+    if (ts.includes('-')) {
+      const parts = ts.split('-');
+      termFilterYear = parseInt(parts[0], 10) || null;
+      termFilterNum = parseInt(parts[1], 10) || null;
+    } else {
+      const parsedT = parseInt(ts.replace(/\D/g, ''), 10);
+      if (!isNaN(parsedT)) termFilterNum = parsedT;
+    }
+  }
+
+  return students.filter((s) => {
+    if (!s) return false;
+    const reg = String(s.register_number || '').toUpperCase();
+    const name = String(s.full_name || 'Profile Pending').toLowerCase();
+    const loc = String(s.location || '').toLowerCase();
+    const yearNum = s.current_year ? Number(s.current_year) : null;
+    const termNum = s.current_term ? Number(s.current_term) : null;
+    const derivedBatch = s.admission_year ? Number(s.admission_year) : (yearNum ? YEAR_TO_BATCH_YEAR[yearNum] : null);
+
+    if (generalSearch) {
+      if (!reg.toLowerCase().includes(generalSearch) && !name.includes(generalSearch) && !loc.includes(generalSearch)) {
+        return false;
+      }
+    }
+    if (regSearch && !reg.includes(regSearch) && !name.toUpperCase().includes(regSearch)) {
+      return false;
+    }
+    if (nameSearch && !name.includes(nameSearch) && !reg.toLowerCase().includes(nameSearch)) {
+      return false;
+    }
+
+    if (status === 'active' && s.is_active !== true) return false;
+    if (status === 'inactive' && s.is_active !== false) return false;
+
+    if (completion === 'completed' || completion === 'Profile Completed') {
+      if (!s.is_profile_completed) return false;
+    } else if (completion === 'pending' || completion === 'Profile Pending') {
+      if (s.is_profile_completed) return false;
+    }
+
+    if (yearFilterNum && yearNum !== yearFilterNum) return false;
+    if (batchFilterNum && derivedBatch !== batchFilterNum) return false;
+    if (termFilterYear && yearNum !== termFilterYear) return false;
+    if (termFilterNum && termNum !== termFilterNum) return false;
+    if (locLower && (!s.location || s.location.trim().toLowerCase() !== locLower)) return false;
+
+    if (backlogStatus && backlogStatus !== 'All') {
+      if ((backlogStatus === 'No Backlogs' || backlogStatus === 'no') && s.has_backlogs !== false) return false;
+      if ((backlogStatus === 'With Backlogs' || backlogStatus === 'yes') && s.has_backlogs !== true) return false;
+      if ((backlogStatus === 'Not Provided' || backlogStatus === 'pending' || backlogStatus === 'none') && s.has_backlogs !== null && s.has_backlogs !== undefined) return false;
+    }
+
+    if (minBacklogs !== undefined && minBacklogs !== '') {
+      const minB = parseInt(String(minBacklogs), 10);
+      if (!isNaN(minB)) {
+        const cnt = s.backlog_count ?? (s.has_backlogs === true ? 1 : 0);
+        if (cnt < minB) return false;
+      }
+    }
+    if (maxBacklogs !== undefined && maxBacklogs !== '') {
+      const maxB = parseInt(String(maxBacklogs), 10);
+      if (!isNaN(maxB)) {
+        const cnt = s.backlog_count ?? 0;
+        if (cnt > maxB) return false;
+      }
+    }
+
+    if (!evalComparisonFilter(s.ssc_percentage, sscOp, sscV1, sscV2)) return false;
+    if (!evalComparisonFilter(s.intermediate_percentage, interOp, interV1, interV2)) return false;
+
+    const latest = computeLatestProfileAcademics(s);
+    if (targetSemNum) {
+      if (latest.latestSem !== targetSemNum) return false;
+    }
+
+    if (cgpaOp && cgpaOp !== 'all') {
+      let targetCgpa = latest.latestCgpa;
+      if (targetSemNum) {
+        const rec = (s.aiml_semester_records || []).find((r) => Number(r.semester_number) === targetSemNum);
+        targetCgpa = (rec && rec.cumulative_cgpa !== null && rec.cumulative_cgpa !== undefined && targetSemNum >= latest.minApplicableSem)
+          ? Number(rec.cumulative_cgpa)
+          : null;
+      }
+      if (!evalComparisonFilter(targetCgpa, cgpaOp, cgpaV1, cgpaV2)) return false;
+    }
+
+    return true;
+  });
+}
+
+function formatDirectoryExportRow(student) {
+  const yearNum = student.current_year ? Number(student.current_year) : null;
+  const termNum = student.current_term ? Number(student.current_term) : null;
+  const batchNum = student.admission_year ? Number(student.admission_year) : (yearNum ? YEAR_TO_BATCH_YEAR[yearNum] : null);
+  const isDiploma = isDiplomaProfile(student);
+  const latest = computeLatestProfileAcademics(student);
+
+  const recMap = {};
+  (student.aiml_semester_records || []).forEach((r) => {
+    const semNum = Number(r.semester_number);
+    if (!isNaN(semNum) && r.cumulative_cgpa !== null && r.cumulative_cgpa !== undefined) {
+      recMap[semNum] = Number(r.cumulative_cgpa);
+    }
+  });
+
+  const semesterCells = {};
+  for (let sem = 1; sem <= 8; sem++) {
+    if (isDiploma && sem < 3) {
+      semesterCells[`sem${sem}`] = 'Not Applicable – Lateral Entry';
+    } else if (latest.maxCompletedSem > 0 && sem <= latest.maxCompletedSem) {
+      semesterCells[`sem${sem}`] = recMap[sem] !== undefined && !isNaN(recMap[sem])
+        ? Number(recMap[sem].toFixed(2))
+        : 'Not Provided';
+    } else {
+      semesterCells[`sem${sem}`] = '—';
+    }
+  }
+
+  let backlogStatus = 'Not Provided';
+  let backlogCount = '—';
+  if (student.has_backlogs === false) {
+    backlogStatus = 'No Backlogs';
+    backlogCount = 0;
+  } else if (student.has_backlogs === true) {
+    const cnt = student.backlog_count ?? 1;
+    backlogStatus = `${cnt} Backlog${cnt > 1 ? 's' : ''}`;
+    backlogCount = cnt;
+  }
+
+  const qualRaw = String(student.qualification_type || '').toLowerCase();
+  const qualificationType = qualRaw.includes('diploma')
+    ? 'Diploma / Polytechnic'
+    : qualRaw.includes('inter')
+    ? 'Intermediate'
+    : 'Not Provided';
+
+  return {
+    fullName: student.full_name || 'Profile Pending',
+    registerNumber: student.register_number,
+    academicYear: yearNum ? (YEAR_TO_DISPLAY[yearNum] || `${yearNum} Year`) : 'Not Provided',
+    batch: batchNum ? `${batchNum} Batch` : 'Academic Batch Pending',
+    currentTerm: (yearNum && termNum) ? `${yearNum}-${termNum}` : 'Not Provided',
+    qualificationType,
+    sscPercentage: student.ssc_percentage !== null && student.ssc_percentage !== undefined ? Number(student.ssc_percentage) : null,
+    qualificationPercentage: student.intermediate_percentage !== null && student.intermediate_percentage !== undefined ? Number(student.intermediate_percentage) : null,
+    backlogStatus,
+    backlogCount,
+    ...semesterCells,
+    latestCompletedSemester: latest.latestSem ? `Sem ${latest.latestSem}` : 'Not Provided',
+    latestCgpa: latest.latestCgpa,
+    profileCompletionStatus: student.is_profile_completed ? 'Profile Completed' : 'Profile Pending',
+    accountStatus: student.is_active === false ? 'Inactive' : 'Active',
+    location: student.location || 'Not Provided'
+  };
+}
+
 function formatStudentTrackingDto(student, extra = {}) {
   const yearNum = student.current_year ? Number(student.current_year) : null;
   const termNum = student.current_term ? Number(student.current_term) : null;
@@ -638,6 +950,7 @@ async function evaluateSemesterTracking({ semNum, query }) {
       location,
       current_year,
       current_term,
+      qualification_type,
       admission_year,
       profile_photo_path,
       has_backlogs,
@@ -763,6 +1076,22 @@ async function evaluateSemesterTracking({ semNum, query }) {
     }
 
     const maxCompletedSem = ((yearNum - 1) * 2) + termNum - 1;
+    const isDiploma = isDiplomaProfile(s);
+    if (isDiploma && (semNum === 1 || semNum === 2)) {
+      notYetEligible.push(
+        formatStudentTrackingDto(s, {
+          maxCompletedSem,
+          cgpa: null,
+          lastUpdated: null,
+          qualificationType: 'diploma',
+          isLateralEntryExcluded: true,
+          submissionStatus: 'Not Applicable – Lateral Entry',
+          _photoPath: s.profile_photo_path || null
+        })
+      );
+      continue;
+    }
+
     if (semNum > maxCompletedSem) {
       notYetEligible.push(
         formatStudentTrackingDto(s, {
@@ -1023,7 +1352,7 @@ router.get('/analytics', async (req, res, next) => {
     // 1. Fetch all student profiles
     const { data: students, error: studentErr } = await supabaseAdmin
       .from('aiml_student_profiles')
-      .select('id, current_year, current_term, is_active, is_profile_completed');
+      .select('id, current_year, current_term, qualification_type, is_active, is_profile_completed');
 
     if (studentErr) {
       return res.status(500).json({ success: false, error: 'Failed to aggregate analytics.' });
@@ -1032,6 +1361,9 @@ router.get('/analytics', async (req, res, next) => {
     const allStudents = students || [];
     const activeStudents = allStudents.filter(s => s.is_active);
     const completedStudents = activeStudents.filter(s => s.is_profile_completed);
+    const diplomaStudentIds = new Set(
+      allStudents.filter(s => isDiplomaProfile(s)).map(s => s.id)
+    );
 
     // Year-wise counts
     const yearCounts = { '2nd Year': 0, '3rd Year': 0, '4th Year': 0 };
@@ -1041,22 +1373,45 @@ router.get('/analytics', async (req, res, next) => {
       else if (s.current_year === 4) yearCounts['4th Year']++;
     });
 
-    // 2. Fetch semester records for averages
+    // 2. Fetch semester records for averages (exclude non-applicable Sem 1 & 2 for Diploma lateral-entry students)
     const { data: records } = await supabaseAdmin
       .from('aiml_semester_records')
-      .select('semester_number, cumulative_cgpa');
+      .select('student_profile_id, semester_number, cumulative_cgpa');
 
     const semAverages = {};
     const semCounts = {};
+    const submittedPairs = new Set();
     (records || []).forEach(r => {
-      const sem = r.semester_number;
+      const sem = Number(r.semester_number);
+      if (r.student_profile_id && diplomaStudentIds.has(r.student_profile_id) && sem < 3) {
+        return; // Lateral entry excludes Semester 1 and Semester 2
+      }
       const cgpa = Number(r.cumulative_cgpa);
+      if (isNaN(cgpa)) return;
+      if (r.student_profile_id) {
+        submittedPairs.add(`${r.student_profile_id}:${sem}`);
+      }
       if (!semAverages[sem]) {
         semAverages[sem] = 0;
         semCounts[sem] = 0;
       }
       semAverages[sem] += cgpa;
       semCounts[sem]++;
+    });
+
+    // Calculate eligible vs pending submissions respecting Diploma lateral-entry rules
+    let totalEligibleSemesterSlots = 0;
+    let totalSubmittedSemesterSlots = 0;
+    activeStudents.forEach(s => {
+      if (!s.is_profile_completed || !s.current_year || !s.current_term) return;
+      const minSem = isDiplomaProfile(s) ? 3 : 1;
+      const maxSem = ((Number(s.current_year) - 1) * 2) + Number(s.current_term) - 1;
+      for (let sem = minSem; sem <= maxSem; sem++) {
+        totalEligibleSemesterSlots++;
+        if (submittedPairs.has(`${s.id}:${sem}`)) {
+          totalSubmittedSemesterSlots++;
+        }
+      }
     });
 
     const averageBySemester = {};
@@ -1088,6 +1443,11 @@ router.get('/analytics', async (req, res, next) => {
         completionRate: activeStudents.length > 0 ? Math.round((completedStudents.length / activeStudents.length) * 100) : 0,
         yearCounts,
         averageBySemester,
+        semesterCompliance: {
+          eligibleSlots: totalEligibleSemesterSlots,
+          submittedSlots: totalSubmittedSemesterSlots,
+          pendingSlots: Math.max(0, totalEligibleSemesterSlots - totalSubmittedSemesterSlots)
+        },
         campaigns: {
           totalAssigned: totalAssignments,
           totalSubmitted,

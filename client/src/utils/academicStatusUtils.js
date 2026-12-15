@@ -41,6 +41,48 @@ export const ALL_SEMESTER_CONFIG = Object.freeze([
 ]);
 
 /**
+ * Determines whether a student or qualification value represents Diploma / Polytechnic lateral entry.
+ */
+export const isDiplomaStudent = (studentOrType) => {
+  if (!studentOrType) return false;
+  const raw = typeof studentOrType === 'string'
+    ? studentOrType
+    : (studentOrType.qualification_type ?? studentOrType.qualificationType ?? studentOrType.interType ?? '');
+  return String(raw).trim().toLowerCase().includes('diploma');
+};
+
+/**
+ * Minimum applicable B.Tech semester number:
+ * - Diploma / Polytechnic (Lateral Entry): 3 (Semester 2-1 onwards; 1-1 and 1-2 Not Applicable)
+ * - Intermediate / Standard Entry: 1 (Semester 1-1 onwards)
+ */
+export const getMinApplicableSem = (studentOrType) => (isDiplomaStudent(studentOrType) ? 3 : 1);
+
+/**
+ * Returns true if the semester number is applicable for the student's entry pathway.
+ */
+export const isSemesterApplicable = (studentOrType, semNumber) => {
+  const num = Number(semNumber);
+  if (isNaN(num) || num < 1 || num > 8) return false;
+  return num >= getMinApplicableSem(studentOrType);
+};
+
+/**
+ * Returns human-readable Qualification Type label.
+ */
+export const getQualificationLabel = (studentOrType) => {
+  if (!studentOrType) return 'Not Provided';
+  const raw = typeof studentOrType === 'string'
+    ? studentOrType
+    : (studentOrType.qualification_type ?? studentOrType.qualificationType ?? studentOrType.interType ?? '');
+  const clean = String(raw || '').trim().toLowerCase();
+  if (!clean) return 'Not Provided';
+  if (clean.includes('diploma')) return 'Diploma / Polytechnic';
+  if (clean.includes('inter')) return 'Intermediate';
+  return String(raw).trim();
+};
+
+/**
  * Calculates max completed semester based on student standing.
  * Formula: ((current_year - 1) * 2) + current_term - 1
  */
@@ -53,6 +95,17 @@ export const getStudentMaxCompletedSem = (student) => {
     termNum = s.includes('-') ? parseInt(s.split('-')[1], 10) : parseInt(s.replace(/\D/g, ''), 10);
   }
   return getMaxCompletedSemesters(yearNum, termNum || 1);
+};
+
+/**
+ * Returns applicable semester config rows that are eligible (completed) for the student.
+ */
+export const getStudentEligibleSemesters = (student) => {
+  if (!student) return [];
+  const minSem = getMinApplicableSem(student);
+  const maxSem = getStudentMaxCompletedSem(student);
+  if (maxSem < minSem) return [];
+  return ALL_SEMESTER_CONFIG.filter((cfg) => cfg.semNumber >= minSem && cfg.semNumber <= maxSem);
 };
 
 /**
@@ -94,13 +147,26 @@ export const findStudentSemesterRecord = (student, semNumber) => {
  * - NEVER returns "Pending" as CGPA
  */
 export const getSemesterCgpaDisplay = (student, semNumber) => {
+  if (!isSemesterApplicable(student, semNumber)) {
+    return {
+      display: '—',
+      isApplicable: false,
+      isEligible: false,
+      isLateralEntryExcluded: true,
+      numericCgpa: null,
+      badgeClass: 'text-slate-400 font-mono'
+    };
+  }
+
   const maxCompletedSem = getStudentMaxCompletedSem(student);
   const isEligible = maxCompletedSem > 0 && semNumber <= maxCompletedSem;
 
   if (!isEligible) {
     return {
       display: '—',
+      isApplicable: true,
       isEligible: false,
+      isLateralEntryExcluded: false,
       numericCgpa: null,
       badgeClass: 'text-slate-400 font-mono'
     };
@@ -113,7 +179,9 @@ export const getSemesterCgpaDisplay = (student, semNumber) => {
   if (numCgpa !== null && !isNaN(numCgpa) && numCgpa >= 0) {
     return {
       display: numCgpa.toFixed(2),
+      isApplicable: true,
       isEligible: true,
+      isLateralEntryExcluded: false,
       numericCgpa: numCgpa,
       badgeClass: 'px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-900 font-extrabold font-mono text-xs shadow-xs'
     };
@@ -121,7 +189,9 @@ export const getSemesterCgpaDisplay = (student, semNumber) => {
 
   return {
     display: 'Not Provided',
+    isApplicable: true,
     isEligible: true,
+    isLateralEntryExcluded: false,
     numericCgpa: null,
     badgeClass: 'text-slate-400 font-mono italic text-xs'
   };
@@ -129,21 +199,34 @@ export const getSemesterCgpaDisplay = (student, semNumber) => {
 
 /**
  * Determines direct semester submission status based on:
- * 1. Semester eligibility (maxCompletedSem)
- * 2. Saved CGPA existence in aiml_semester_records
+ * 1. Entry applicability (Diploma lateral-entry excludes Sem 1 and Sem 2)
+ * 2. Semester eligibility (maxCompletedSem)
+ * 3. Saved CGPA existence in aiml_semester_records
  *
  * Return values:
+ * - "Not Applicable – Lateral Entry": Diploma student for Semester 1 or 2
  * - "Submitted": Valid CGPA record exists in aiml_semester_records
  * - "Pending Submission": Semester is eligible & completed, but no CGPA record exists yet
  * - "Not Yet Eligible": Semester is ongoing or in the future
  */
 export const getSemesterUpdateStatus = (student, semNumber) => {
+  if (!isSemesterApplicable(student, semNumber)) {
+    return {
+      status: 'Not Applicable – Lateral Entry',
+      isApplicable: false,
+      isEligible: false,
+      badgeClass: 'bg-slate-100 text-slate-600 border-slate-300 font-semibold'
+    };
+  }
+
   const maxCompletedSem = getStudentMaxCompletedSem(student);
   const isEligible = maxCompletedSem > 0 && semNumber <= maxCompletedSem;
 
   if (!isEligible) {
     return {
       status: 'Not Yet Eligible',
+      isApplicable: true,
+      isEligible: false,
       badgeClass: 'bg-slate-100 text-slate-500 border-slate-200'
     };
   }
@@ -155,23 +238,24 @@ export const getSemesterUpdateStatus = (student, semNumber) => {
   if (hasCgpa) {
     return {
       status: 'Submitted',
+      isApplicable: true,
+      isEligible: true,
       badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-300 font-bold'
     };
   }
 
   return {
     status: 'Pending Submission',
+    isApplicable: true,
+    isEligible: true,
     badgeClass: 'bg-amber-50 text-amber-800 border-amber-300 font-bold'
   };
 };
 
 /**
  * Computes latest completed semester and latest CGPA for a student.
- * Uses the highest completed eligible semester where a valid numeric CGPA was saved.
- *
- * Returns:
- * - If records exist: { latestSemester: 3, latestCgpa: 8.10, displaySemester: 'Sem 3', displayCgpa: '8.10', updatedAt }
- * - If no records exist: { latestSemester: null, latestCgpa: null, displaySemester: 'Not Provided', displayCgpa: 'Not Provided', updatedAt: null }
+ * Uses the highest applicable completed eligible semester where a valid numeric CGPA was saved.
+ * Diploma lateral-entry students strictly exclude Semesters 1 and 2.
  */
 export const getStudentLatestAcademics = (student) => {
   if (!student) {
@@ -185,6 +269,7 @@ export const getStudentLatestAcademics = (student) => {
     };
   }
 
+  const minApplicableSem = getMinApplicableSem(student);
   const maxCompletedSem = getStudentMaxCompletedSem(student);
   const records = student.semesterRecords || student.aiml_semester_records || [];
 
@@ -199,7 +284,7 @@ export const getStudentLatestAcademics = (student) => {
         updatedAt: r.updated_at || r.updatedAt || r.submitted_at || r.submittedAt || null
       };
     })
-    .filter((r) => r.semNum && r.semNum <= maxCompletedSem && r.cgpa !== null && !isNaN(r.cgpa) && r.cgpa >= 0)
+    .filter((r) => r.semNum && r.semNum >= minApplicableSem && r.semNum <= maxCompletedSem && r.cgpa !== null && !isNaN(r.cgpa) && r.cgpa >= 0)
     .sort((a, b) => a.semNum - b.semNum);
 
   if (eligibleCompletedRecords.length === 0) {

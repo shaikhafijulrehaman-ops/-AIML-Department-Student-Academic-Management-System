@@ -155,9 +155,17 @@ export const generateReportNaming = ({ type, semesterLabel, semesterNumber, requ
     const parts = [];
     const metaParts = [];
 
+    if (appliedFilters?.status && appliedFilters.status !== 'All') {
+      metaParts.push(`Status: ${appliedFilters.status}`);
+    }
+
     const yearWord = appliedFilters?.year && appliedFilters.year !== 'All' ? formatYearToWords(appliedFilters.year) : '';
     if (yearWord) {
       metaParts.push(`Year: ${appliedFilters.year}`);
+    }
+
+    if (appliedFilters?.batch && appliedFilters.batch !== 'All') {
+      metaParts.push(`Batch: ${appliedFilters.batch}`);
     }
 
     if (appliedFilters?.semester && appliedFilters.semester !== 'All') {
@@ -194,6 +202,12 @@ export const generateReportNaming = ({ type, semesterLabel, semesterNumber, requ
 
     // Build human-readable filename
     const filterClauses = [];
+    if (appliedFilters?.status && appliedFilters.status !== 'All') {
+      filterClauses.push(appliedFilters.status);
+    }
+    if (appliedFilters?.batch && appliedFilters.batch !== 'All') {
+      filterClauses.push(appliedFilters.batch);
+    }
     if (sscPhrase) filterClauses.push(sscPhrase);
     if (interPhrase) filterClauses.push(interPhrase);
     if (cgpaPhrase) filterClauses.push(cgpaPhrase);
@@ -423,27 +437,30 @@ export const downloadPdfReport = ({ title, filename, filtersDescription, columns
   });
 
   // 4. Generate table using autoTable
+  const isDenseTable = columns.length > 14;
+  const isWideTable = columns.length > 10;
   const runAutoTable = autoTable.default || autoTable;
   runAutoTable(doc, {
     head: [tableHeaders],
     body: tableRows,
     startY: 37,
-    margin: { left: 14, right: 14, bottom: 15 },
+    margin: { left: 10, right: 10, bottom: 15 },
     theme: 'grid',
     headStyles: {
       fillColor: [74, 25, 43], // #4A192B Claret Wine
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 8.5,
+      fontSize: isDenseTable ? 6.5 : isWideTable ? 7.2 : 8.5,
       halign: 'center',
-      cellPadding: 2.5
+      cellPadding: isDenseTable ? 1.4 : isWideTable ? 1.8 : 2.5
     },
     styles: {
       font: 'helvetica',
-      fontSize: 8,
-      cellPadding: 2,
+      fontSize: isDenseTable ? 6.2 : isWideTable ? 7 : 8,
+      cellPadding: isDenseTable ? 1.2 : isWideTable ? 1.5 : 2,
       lineColor: [226, 232, 240],
-      lineWidth: 0.1
+      lineWidth: 0.1,
+      overflow: 'linebreak'
     },
     alternateRowStyles: {
       fillColor: [248, 250, 252] // Slate 50

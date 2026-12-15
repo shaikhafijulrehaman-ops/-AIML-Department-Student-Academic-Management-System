@@ -333,6 +333,45 @@ export const fetchHodStudents = async (filters = {}) => {
   return { ...res, students: list, data: list };
 };
 
+export const exportHodDirectory = async (filters = {}) => {
+  const params = new URLSearchParams();
+  const scalarKeys = [
+    'search',
+    'searchName',
+    'searchRegNo',
+    'year',
+    'batch',
+    'term',
+    'semester',
+    'status',
+    'completion',
+    'backlogStatus',
+    'minBacklogs',
+    'location',
+    'sscOp',
+    'sscV1',
+    'sscV2',
+    'interOp',
+    'interV1',
+    'interV2',
+    'cgpaOp',
+    'cgpaV1',
+    'cgpaV2',
+  ];
+
+  scalarKeys.forEach((key) => {
+    const val = filters[key];
+    if (val !== undefined && val !== null && val !== '' && val !== 'All' && val !== 'all') {
+      params.append(key, String(val));
+    }
+  });
+
+  const query = params.toString() ? `?${params.toString()}` : '';
+  const res = await request(`/api/hod/students/export${query}`, { method: 'GET' });
+  const rows = res.data || res.students || [];
+  return { ...res, data: rows, count: res.count ?? rows.length };
+};
+
 export const fetchHodStudentDetails = async (id) => {
   return request(`/api/hod/students/${id}`, { method: 'GET' });
 };

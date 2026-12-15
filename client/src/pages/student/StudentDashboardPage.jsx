@@ -37,7 +37,10 @@ import {
   ALL_SEMESTER_CONFIG,
   getSemesterCgpaDisplay,
   getSemesterUpdateStatus,
-  getStudentLatestAcademics
+  getStudentLatestAcademics,
+  isDiplomaStudent,
+  getMinApplicableSem,
+  getQualificationLabel
 } from '../../utils/academicStatusUtils';
 import { validateProfilePhoto } from '../../utils/imageCompression';
 import { useTheme } from '../../context/ThemeContext';
@@ -291,9 +294,12 @@ export default function StudentDashboardPage() {
     });
   };
 
+  const normalizeQualificationOption = (rawType) =>
+    isDiplomaStudent(rawType) ? 'diploma' : 'intermediate';
+
   const [academicForm, setAcademicForm] = useState({
     sscPercentage: activeStudent?.sscPercentage || '',
-    interType: activeStudent?.interType || 'intermediate',
+    interType: normalizeQualificationOption(activeStudent?.interType),
     interPercentage: activeStudent?.interPercentage || '',
     semesterRecords: buildSemesterRecords(activeStudent?.semesterRecords || []),
   });
@@ -303,7 +309,7 @@ export default function StudentDashboardPage() {
   useEffect(() => {
     setAcademicForm({
       sscPercentage: activeStudent?.sscPercentage || '',
-      interType: activeStudent?.interType || 'intermediate',
+      interType: normalizeQualificationOption(activeStudent?.interType),
       interPercentage: activeStudent?.interPercentage || '',
       semesterRecords: buildSemesterRecords(activeStudent?.semesterRecords || []),
     });
@@ -314,6 +320,12 @@ export default function StudentDashboardPage() {
   const maxCompletedSem = (activeStudent?.currentYear && activeStudent?.currentTerm)
     ? getMaxCompletedSemesters(activeStudent.currentYear, activeStudent.currentTerm)
     : getMaxCompletedSemForTerm(activeStudent?.term || '');
+  const isDiplomaAcademic = isDiplomaStudent(academicForm.interType || activeStudent);
+  const minApplicableAcademicSem = isDiplomaAcademic ? 3 : 1;
+  const displayedAcademicTerms = useMemo(
+    () => ALL_SEMESTER_TERMS.filter((t) => t.semNumber >= minApplicableAcademicSem),
+    [minApplicableAcademicSem]
+  );
 
   const handleSemesterInputChange = (semNumber, field, value) => {
     // Only allow numbers and decimal point, max 5 characters (e.g. 10.00)
@@ -349,10 +361,13 @@ export default function StudentDashboardPage() {
     e.preventDefault();
     if (!activeStudent?.id) return;
 
-    // Validate all entered CGPAs for completed eligible semesters
+    // Validate all entered CGPAs for applicable completed eligible semesters
     const validRecordsToSave = [];
     for (const rec of academicForm.semesterRecords) {
       const semNum = rec.semNumber || rec.semesterNumber;
+      if (semNum < minApplicableAcademicSem) {
+        continue; // Diploma lateral-entry excludes Semester 1 and Semester 2
+      }
       if (semNum <= maxCompletedSem) {
         const val = String(rec.cgpa || '').trim();
         if (val !== '') {
@@ -427,7 +442,7 @@ export default function StudentDashboardPage() {
   const handleCancelAcademicDetails = () => {
     setAcademicForm({
       sscPercentage: activeStudent?.sscPercentage || '',
-      interType: activeStudent?.interType || 'intermediate',
+      interType: normalizeQualificationOption(activeStudent?.interType),
       interPercentage: activeStudent?.interPercentage || '',
       semesterRecords: buildSemesterRecords(activeStudent?.semesterRecords || []),
     });
@@ -443,7 +458,8 @@ export default function StudentDashboardPage() {
     return ALL_SEMESTER_CONFIG.map((cfg) => {
       const cgpaInfo = getSemesterCgpaDisplay(activeStudent, cfg.semNumber);
       const statusInfo = getSemesterUpdateStatus(activeStudent, cfg.semNumber);
-      const isOngoing = cfg.semNumber === maxCompletedSem + 1;
+      const isApplicable = statusInfo.isApplicable !== false;
+      const isOngoing = isApplicable && cfg.semNumber === maxCompletedSem + 1;
       const savedRec = (activeStudent.semesterRecords || []).find(
         (r) => (r.semNumber === cfg.semNumber || r.semesterNumber === cfg.semNumber)
       );
@@ -451,6 +467,7 @@ export default function StudentDashboardPage() {
         ...cfg,
         cgpaDisplay: cgpaInfo.display,
         numericCgpa: cgpaInfo.numericCgpa,
+        isApplicable,
         isEligible: cgpaInfo.isEligible,
         isOngoing,
         status: isOngoing ? 'Ongoing (Current)' : statusInfo.status,
@@ -461,6 +478,10 @@ export default function StudentDashboardPage() {
       };
     });
   }, [activeStudent, maxCompletedSem]);
+
+  const eligibleSemestersCount = useMemo(() => {
+    return semesterStatusList.filter((item) => item.isEligible).length;
+  }, [semesterStatusList]);
 
   const pendingEligibleSemesters = useMemo(() => {
     return semesterStatusList.filter((item) => item.isEligible && item.status === 'Pending Submission');
@@ -893,7 +914,7 @@ export default function StudentDashboardPage() {
                   <span className="text-slate-400 font-normal"> / </span>
                   <span className="text-[#5E8881]">{activeStudent.interPercentage}%</span>
                 </div>
-                <span className="text-[10px] text-slate-400">SSC / {activeStudent.interType}</span>
+                <span className="text-[10px] text-slate-400">SSC / {getQualificationLabel(activeStudent)}</span>
               </div>
 
               <div className="bg-white rounded-2xl p-4 border border-[#D4CAB4] shadow-sm">
@@ -955,7 +976,7 @@ export default function StudentDashboardPage() {
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
-            ) : maxCompletedSem > 0 && (
+            ) : eligibleSemestersCount > 0 && (
               <div className="p-4 rounded-3xl border border-emerald-300 bg-emerald-50 text-emerald-950 shadow-sm flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center flex-shrink-0">
                   <CheckCircle2 className="w-5 h-5" />
@@ -1089,7 +1110,7 @@ export default function StudentDashboardPage() {
                 {/* Email */}
                 <div>
                   <label className="block font-bold text-slate-700 mb-1" htmlFor="prof-email">
-                    Official Student Email <span className="text-red-500">*</span>
+                    Personal Email <span className="text-red-500">*</span>
                   </label>
                   <input
                     id="prof-email"
@@ -1326,15 +1347,15 @@ export default function StudentDashboardPage() {
                     }}
                     className="w-full p-2 rounded-xl border border-slate-300 bg-white font-bold"
                   >
-                    <option value="Intermediate">Intermediate (10+2)</option>
-                    <option value="Diploma">Diploma (Polytechnic)</option>
+                    <option value="intermediate">Intermediate (10+2)</option>
+                    <option value="diploma">Diploma (Polytechnic)</option>
                   </select>
                 </div>
 
                 {/* Percentage */}
                 <div>
                   <label className="block font-bold text-slate-800 mb-1" htmlFor="acad-inter-pct">
-                    {academicForm.interType} Percentage (%)
+                    {isDiplomaAcademic ? 'Diploma (Polytechnic) Percentage (%)' : 'Intermediate Percentage (%)'}
                   </label>
                   <input
                     id="acad-inter-pct"
@@ -1361,7 +1382,18 @@ export default function StudentDashboardPage() {
                     Semester Eligibility Rules ({activeStudent.term} Student):
                   </p>
                   <p className="text-[11px] text-slate-600">
-                    As a {activeStudent.term} student, you are eligible to enter and update completed semesters up to Semester {maxCompletedSem}. You are not asked to enter ongoing or future semester marks.
+                    {isDiplomaAcademic ? (
+                      <>
+                        Polytechnic / Diploma lateral-entry students begin B.Tech academic records from <strong>Semester 2-1 (Sem 3)</strong> onwards. Semester 1-1 and Semester 1-2 are <strong>Not Applicable</strong> and excluded.{' '}
+                        {eligibleSemestersCount > 0
+                          ? `As a ${activeStudent.term} student, you can enter verified CGPA from Semester 2-1 up to Semester ${maxCompletedSem}.`
+                          : 'No completed B.Tech semesters require CGPA entry yet.'}
+                      </>
+                    ) : (
+                      <>
+                        As a {activeStudent.term} student, you are eligible to enter and update completed semesters up to Semester {maxCompletedSem}. You are not asked to enter ongoing or future semester marks.
+                      </>
+                    )}
                   </p>
                 </div>
               </div>
@@ -1378,7 +1410,7 @@ export default function StudentDashboardPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {ALL_SEMESTER_TERMS.map((termDef) => {
+                    {displayedAcademicTerms.map((termDef) => {
                       const record = academicForm.semesterRecords.find((r) => r.semNumber === termDef.semNumber || r.semesterNumber === termDef.semNumber) || {
                         term: termDef.term,
                         semNumber: termDef.semNumber,
@@ -1449,7 +1481,7 @@ export default function StudentDashboardPage() {
 
               {/* MOBILE DEDICATED VIEW: Semester CGPA Cards (md:hidden) */}
               <div className="md:hidden space-y-3">
-                {ALL_SEMESTER_TERMS.map((termDef) => {
+                {displayedAcademicTerms.map((termDef) => {
                   const record = academicForm.semesterRecords.find((r) => r.semNumber === termDef.semNumber || r.semesterNumber === termDef.semNumber) || {
                     term: termDef.term,
                     semNumber: termDef.semNumber,
@@ -1585,7 +1617,7 @@ export default function StudentDashboardPage() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
               <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
                 <span className="text-slate-500 font-bold block text-[11px]">Eligible Completed</span>
-                <span className="text-xl font-black text-slate-900 mt-0.5 block">{maxCompletedSem}</span>
+                <span className="text-xl font-black text-slate-900 mt-0.5 block">{eligibleSemestersCount}</span>
               </div>
               <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
                 <span className="text-emerald-700 font-bold block text-[11px]">Submitted</span>
@@ -1627,7 +1659,9 @@ export default function StudentDashboardPage() {
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-600">
-                      {!item.isEligible
+                      {!item.isApplicable
+                        ? 'Not Applicable – Lateral Entry (Diploma students begin B.Tech academic records from Semester 2-1 onwards).'
+                        : !item.isEligible
                         ? item.isOngoing
                           ? 'Currently ongoing semester — CGPA entry unlocks upon semester completion.'
                           : 'Upcoming semester — not yet eligible for submission.'

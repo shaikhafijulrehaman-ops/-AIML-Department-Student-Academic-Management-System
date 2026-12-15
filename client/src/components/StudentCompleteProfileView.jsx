@@ -21,6 +21,7 @@ import BRANDING from '../config/branding';
 import { ALL_SEMESTER_TERMS, getTermsForYear, getMaxCompletedSemForTerm } from '../data/mockData';
 import { uploadStudentPhoto } from '../services/api';
 import { validateProfilePhoto } from '../utils/imageCompression';
+import { isDiplomaStudent, getMinApplicableSem } from '../utils/academicStatusUtils';
 
 export default function StudentCompleteProfileView({ student, onCompleteProfile, onLogout }) {
   const [fullName, setFullName] = useState(
@@ -148,9 +149,13 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
     }
   };
 
-  // Calculate completed semester eligibility based on current term
+  // Calculate completed semester eligibility based on current term and entry pathway
   const maxCompletedSem = getMaxCompletedSemForTerm(term);
-  const eligibleTerms = ALL_SEMESTER_TERMS.filter((s) => s.semNumber <= maxCompletedSem);
+  const isDiploma = isDiplomaStudent(interType);
+  const minApplicableSem = getMinApplicableSem(interType);
+  const eligibleTerms = ALL_SEMESTER_TERMS.filter(
+    (s) => s.semNumber >= minApplicableSem && s.semNumber <= maxCompletedSem
+  );
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -162,7 +167,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
       return;
     }
     if (!email.trim() || !email.includes('@')) {
-      setError('Please provide a valid official email address.');
+      setError('Please provide a valid personal email address.');
       return;
     }
     if (!phone.trim() || phone.trim().length < 8) {
@@ -236,17 +241,8 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
       }
     }
 
-    // Construct 8 semester records
-    const semesterRecords = ALL_SEMESTER_TERMS.map((sem) => {
-      const isEligible = sem.semNumber <= maxCompletedSem;
-      if (!isEligible) {
-        return {
-          term: sem.term,
-          semNumber: sem.semNumber,
-          cgpa: null,
-          status: sem.semNumber === maxCompletedSem + 1 ? 'Ongoing' : 'Upcoming'
-        };
-      }
+    // Construct applicable semester records (Diploma lateral entry begins at Semester 3)
+    const semesterRecords = eligibleTerms.map((sem) => {
       const rawCgpa = cgpaInputs[sem.term];
       const hasCgpa = rawCgpa !== '' && rawCgpa !== null && rawCgpa !== undefined;
       return {
@@ -441,7 +437,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
                 {/* Email Address */}
                 <div>
                   <label htmlFor="onboarding-email" className="block font-bold text-slate-700 mb-1">
-                    Official Email Address <span className="text-rose-600">*</span>
+                    Personal Email <span className="text-rose-600">*</span>
                   </label>
                   <div className="relative">
                     <input
@@ -635,7 +631,11 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
               </div>
               <div>
                 <h3 className="font-bold text-sm text-slate-900">C. Previous Education Background</h3>
-                <p className="text-[11px] text-slate-500">Official secondary &amp; intermediate percentages.</p>
+                <p className="text-[11px] text-slate-500">
+                  {isDiploma
+                    ? 'Official secondary & polytechnic diploma percentages.'
+                    : 'Official secondary & intermediate percentages.'}
+                </p>
               </div>
             </div>
 
@@ -677,7 +677,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
               {/* Inter/Diploma % */}
               <div>
                 <label htmlFor="onboarding-inter-pct" className="block font-bold text-slate-700 mb-1">
-                  {interType} Percentage (%) <span className="text-rose-600">*</span>
+                  {isDiploma ? 'Diploma (Polytechnic) Percentage (%)' : 'Intermediate Percentage (%)'} <span className="text-rose-600">*</span>
                 </label>
                 <input
                   id="onboarding-inter-pct"
@@ -687,7 +687,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
                   max="100"
                   value={interPercentage}
                   onChange={(e) => setInterPercentage(e.target.value)}
-                  placeholder="e.g. 94.2"
+                  placeholder={isDiploma ? 'e.g. 88.5' : 'e.g. 94.2'}
                   className="w-full p-2.5 rounded-xl border border-slate-300 bg-white font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#5E8881]/20 focus:border-[#5E8881]"
                 />
               </div>
@@ -714,10 +714,26 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
             </div>
 
             <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-              <strong>Semester Eligibility Policy:</strong> As a {year} ({term}) student, you are eligible to enter results for completed semesters ({eligibleTerms.map(e => e.term).join(', ')}). Ongoing and future terms do not require entry.
+              {isDiploma ? (
+                <>
+                  <strong>Lateral-Entry Eligibility Policy:</strong> Polytechnic / Diploma lateral-entry students begin B.Tech academic records from <strong>Semester 2-1 (Sem 3)</strong> onwards. Semester 1-1 and Semester 1-2 are Not Applicable.{' '}
+                  {eligibleTerms.length > 0
+                    ? `Eligible completed semesters for ${year} (${term}): ${eligibleTerms.map((e) => e.term).join(', ')}.`
+                    : `No B.Tech completed semesters require CGPA entry yet in Term ${term}.`}
+                </>
+              ) : (
+                <>
+                  <strong>Semester Eligibility Policy:</strong> As a {year} ({term}) student, you are eligible to enter results for completed semesters ({eligibleTerms.map((e) => e.term).join(', ')}). Ongoing and future terms do not require entry.
+                </>
+              )}
             </div>
 
             {/* Completed Semesters Input Grid */}
+            {eligibleTerms.length === 0 ? (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 text-center">
+                Semester 1-1 and Semester 1-2 are <strong>Not Applicable – Lateral Entry</strong>. You will enter B.Tech CGPA starting from Semester 2-1 once completed.
+              </div>
+            ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
               {eligibleTerms.map((sem) => (
                 <div key={sem.term} className="p-3.5 rounded-2xl bg-white border border-[#D4CAB4] shadow-2xs space-y-2">
@@ -746,6 +762,7 @@ export default function StudentCompleteProfileView({ student, onCompleteProfile,
                 </div>
               ))}
             </div>
+            )}
           </section>
 
           {/* SECTION E: EXPLICIT SAVE ACTION */}

@@ -413,9 +413,9 @@ export const AuthProvider = ({ children }) => {
         if (!prev) return prev;
         return {
           ...prev,
-          sscPercentage: academicData.sscPercentage ?? prev.sscPercentage,
-          interType: academicData.interType ?? prev.interType,
-          interPercentage: academicData.interPercentage ?? prev.interPercentage,
+          sscPercentage: serverData.ssc_percentage ?? academicData.sscPercentage ?? prev.sscPercentage,
+          interType: serverData.qualification_type ?? academicData.qualificationType ?? academicData.interType ?? prev.interType,
+          interPercentage: serverData.intermediate_percentage ?? academicData.interPercentage ?? academicData.intermediatePercentage ?? prev.interPercentage,
           semesterRecords: Array.isArray(newRecords)
             ? newRecords.map((r) => ({
                 term: `Semester ${r.semester_number ?? r.semNumber}`,

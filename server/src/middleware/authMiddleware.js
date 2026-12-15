@@ -112,7 +112,7 @@ export async function requirePasswordChanged(req, res, next) {
 
     const { data: profile, error } = await supabaseAdmin
       .from('aiml_student_profiles')
-      .select('id, user_id, register_number, full_name, current_year, current_term, is_active, must_change_password, is_profile_completed')
+      .select('id, user_id, register_number, full_name, current_year, current_term, qualification_type, is_active, must_change_password, is_profile_completed')
       .eq('user_id', req.user.id)
       .single();
 

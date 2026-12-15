@@ -568,7 +568,7 @@ export default function StudentDashboardPage() {
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1" htmlFor="edit-em">
-                    Student Official Email
+                    Personal Email
                   </label>
                   <input
                     id="edit-em"

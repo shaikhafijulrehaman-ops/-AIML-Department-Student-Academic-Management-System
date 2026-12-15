@@ -70,7 +70,7 @@ export default function StudentLoginPage() {
       </header>
 
       {/* Main Login Card */}
-      <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+      <main className="flex-1 flex flex-col items-center justify-center p-4 sm:p-6 gap-4">
         <div className="w-full max-w-md bg-white rounded-3xl shadow-xl border border-[#D4CAB4] p-6 sm:p-8 space-y-5">
           {/* Institutional Branding Lockup */}
           <div className="text-center space-y-2.5">
@@ -158,6 +158,24 @@ export default function StudentLoginPage() {
               <ArrowRight className="w-4 h-4 text-[#E8213A]" />
             </button>
           </form>
+        </div>
+
+        {/* Subtle UXITECH Branding Credit */}
+        <div className="flex items-center justify-center">
+          <a
+            href="https://uxitech.in"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="group inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/70 hover:bg-white border border-[#D4CAB4]/80 text-[11px] font-semibold tracking-wide text-slate-600 hover:text-[#3D6660] shadow-2xs transition-all"
+            aria-label="UXITECH"
+          >
+            <img
+              src="/assets/branding/uxi-logo.jpeg"
+              alt="UXITECH"
+              className="w-5 h-5 rounded-full object-cover bg-black shrink-0"
+            />
+            <span>UXITECH</span>
+          </a>
         </div>
       </main>
 
